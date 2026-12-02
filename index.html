@@ -232,7 +232,7 @@ input[type=range]{width:100%;accent-color:var(--gold);margin:0}
       <img id="sceneImg" alt="">
       <div class="scene-msg" id="sceneMsg"></div>
       <div class="pill" id="scenePill" hidden></div>
-      <div class="pic-ctl"><button class="sw" id="picSw" role="switch" aria-checked="true" aria-label="Make pictures"><span class="track" aria-hidden="true"></span><span id="picSwL">Pictures on</span></button><select id="picModeSel" aria-label="When to make pictures"><option value="tap">Only this page</option><option value="auto">Always</option></select></div>
+      <div class="pic-ctl"><button class="sw" id="picSw" role="switch" aria-checked="true" aria-label="Make pictures"><span class="track" aria-hidden="true"></span><span id="picSwL">Pictures on</span></button><select id="picModeSel" aria-label="When to make pictures"><option value="tap">Only this page</option><option value="key">Key moments</option><option value="auto">Always</option></select></div>
       <div class="img-actions" id="imgActions"></div>
     </div>
   </div>
@@ -792,7 +792,7 @@ async function importFile(file){
   } finally { importing = false; }
 }
 async function saveNewBook({id, title, pages, toc, series}, st){
-  book = {id, title, toc: toc || [], numPages: pages.length, page: 1, voices: {}, genders: {}, looks: {}, pages, codex: new Map(), entities: [], hl: [], parts: []};
+  book = {id, title, toc: toc || [], numPages: pages.length, page: 1, voices: {}, genders: {}, looks: {}, moments: {}, pages, codex: new Map(), entities: [], hl: [], parts: []};
   if (db){
     for (let g = 0; g * GROUP < pages.length; g++){
       st.textContent = `Saving… ${Math.min((g+1)*GROUP, pages.length)} of ${pages.length} pages`;
@@ -1018,7 +1018,7 @@ async function openBook(id, atPage){
     const m = meta.data();
     const pages = [];
     pg.docs.map(d => d.data()).sort((a,b)=>a.g-b.g).forEach(g => (g.pages||[]).forEach(p => pages.push(p.paras || [])));
-    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
+    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
     cx.docs.forEach(d => { const c = d.data(); book.codex.set(c.idx, c); });
     await loadPortraits();
     Object.assign(book, {priorLooks: {}, priorPortraits: {}, priorVoices: {}, priorGenders: {}, priorMain: {}});
@@ -1307,7 +1307,9 @@ $('#setBtn').onclick = () => {
       <option value="openai"${sel('openai', settings.picSource)}>ChatGPT images (OpenAI key)</option>
       <option value="claude"${sel('claude', settings.picSource)}>Claude drawings (Anthropic key)</option>
       <option value="own"${sel('own', settings.picSource)}>Only my own uploads</option></select></div>
-    <div class="field"><label for="picMode">Picture generation</label><select id="picMode"><option value="tap"${settings.picMode !== 'auto' ? ' selected' : ''}>Only generate this page (tap “Draw this page”)</option><option value="auto"${settings.picMode === 'auto' ? ' selected' : ''}>Always generate (every page)</option></select><div class="muted" style="font-size:14px">The same choice, plus an on/off switch, sits at the top left of the picture while you read. Pictures you already have always show.</div></div>
+    <div class="field"><label for="picMode">Picture generation</label><select id="picMode"><option value="tap"${settings.picMode === 'tap' || !settings.picMode ? ' selected' : ''}>Only generate this page (tap “Draw this page”)</option><option value="key"${settings.picMode === 'key' ? ' selected' : ''}>Key moments (action and important events)</option><option value="auto"${settings.picMode === 'auto' ? ' selected' : ''}>Always generate (every page)</option></select>
+      <label for="keyLevel" style="margin-top:6px">How often in Key moments</label><select id="keyLevel"><option value="fewer"${settings.keyLevel === 'fewer' ? ' selected' : ''}>Fewer: only the biggest moments</option><option value="normal"${!settings.keyLevel || settings.keyLevel === 'normal' ? ' selected' : ''}>Normal: action and important events</option><option value="more"${settings.keyLevel === 'more' ? ' selected' : ''}>More: also quieter scenes</option></select>
+      <div class="muted" style="font-size:14px">In Key moments, a quick AI check (about a cent per book) picks the pages where something happens. Pages in between keep showing the last picture, and you can still tap “Draw this page”.</div><div class="muted" style="font-size:14px">The same choice, plus an on/off switch, sits at the top left of the picture while you read. Pictures you already have always show.</div></div>
     <div class="field"><label for="imgFit">Picture fit</label><select id="imgFit"><option value="contain"${settings.imgFit !== 'fill' ? ' selected' : ''}>Show the whole picture</option><option value="fill"${settings.imgFit === 'fill' ? ' selected' : ''}>Fill the space (may crop edges)</option></select></div>
     <div class="field"><label class="switch"><input type="checkbox" id="portTog"${settings.portraits ? ' checked' : ''}> Character portraits (more consistent faces)</label><div class="muted" style="font-size:14px">Off: pictures use each character’s written look. On: Seequil draws each main character once (about $${picCost().toFixed(3)}) and sends that portrait as a guide with every picture they’re in (about $${Number(settings.refCost || 0).toFixed(3)} more per character). ChatGPT images only. See or change portraits on each character’s memory card.</div></div>
     <div class="field"><label for="porScope">Who gets portraits</label><select id="porScope"><option value="main"${settings.portraitScope !== 'all' ? ' selected' : ''}>Main characters only</option><option value="all"${settings.portraitScope === 'all' ? ' selected' : ''}>Everyone who appears in a picture</option></select>
@@ -1365,7 +1367,7 @@ $('#setBtn').onclick = () => {
   $('#mainPl').onchange = e => clampN(e.target, 'mainPlaces'); $('#mainTh').onchange = e => clampN(e.target, 'mainThings');
   $('#porScope').onchange = e => { settings.portraitScope = e.target.value; saveSettings(); };
   $('#mainCnt').onchange = e => { settings.mainCount = Math.max(1, Math.min(12, Math.round(Number(e.target.value) || 4))); e.target.value = settings.mainCount; saveSettings(); };
-  $('#portTog').onchange = e => { settings.portraits = e.target.checked; saveSettings(); toast(settings.portraits ? 'Portraits on. New pictures will use them.' : 'Portraits off. Pictures use the written looks.'); }; bind('picMode', 'picMode');
+  $('#portTog').onchange = e => { settings.portraits = e.target.checked; saveSettings(); toast(settings.portraits ? 'Portraits on. New pictures will use them.' : 'Portraits off. Pictures use the written looks.'); }; bind('picMode', 'picMode'); bind('keyLevel', 'keyLevel');
   $('#imgFit').addEventListener('change', e => { settings.imgFit = e.target.value; applySettings(); }); bind('picQ', 'picQuality'); bind('txtSrc', 'textProvider'); bind('oaKey', 'oaKey'); bind('anKey', 'anKey');
   bind('budIn', 'budget', n); bind('oaText', 'oaText'); bind('oaImage', 'oaImage'); bind('anModel', 'anModel'); bind('anQuick', 'anQuick');
   ['costLow','costMed','refCost','oaIn','oaOut','anIn','anOut'].forEach(k => bind(k, k, n));
@@ -1484,6 +1486,18 @@ function renderScene2(){
   hideImg();
   if (a && a.status === 'none'){ msg.innerHTML = '<div style="color:var(--on-dark-muted)">No scene on this page.</div>'; return; }
   if (settings.picGen === false){ offNote(msg); return; }
+  if (settings.picMode === 'key' && a && a.skip === keyMin() && (why === '' || why === 'off')){
+    const shownFor = P;
+    earlierPicture(P).then(k => {
+      if (P !== shownFor || activePart) return;
+      const b = k && artCache.get(k);
+      if (!b || b.status !== 'ready'){ drawPrompt(msg); return; }
+      msg.innerHTML = ''; showImg(b, 'Illustration from page ' + k, `page-${k}`); setImgActions(['save']);
+      pill.hidden = false; pill.innerHTML = `Picture from page ${k} <button class="btn small" id="drawHere" style="margin-left:8px">Draw this page</button>`;
+      $('#drawHere').onclick = () => { artCache.delete(P); renderScene(); requestArt(P, true, true, false, true); };
+    });
+    return;
+  }
   if ((why === '' || why === 'off') && settings.picMode !== 'auto' && (!a || a.status === 'idle')){ drawPrompt(msg); return; }
   if (why){ sceneNote(why); return; }
   if (a && a.status === 'error'){ msg.innerHTML = `<div>${esc(a.msg || 'Couldn’t draw this page.')}</div><button class="btn gold" id="artRetry">Try again</button>`; $('#artRetry').onclick = () => { artCache.delete(P); requestArt(P, true, true); }; return; }
@@ -1506,7 +1520,7 @@ async function writeImagePrompt(t, allowNone){
 - Describe each character exactly as their look below says. Never change their hair, eye or skin color, age, build or clothing.
 - Use only what the text shows. Nothing from later in the book, even if you recognize it.
 - End with exactly this style: ${settings.style || DEFAULT_STYLE}. No text or lettering in the image.${allowNone ? '\n- If the text has no scene to picture (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.' : ''}
-${known ? 'Known characters and places:\n' + known + '\n' : ''}
+${known ? 'Known characters and places:\n' + known + '\n' : ''}${t.focus ? 'This page was picked for its key moment (' + t.focus + '). Show that moment.\n' : ''}
 TEXT:
 """
 ${t.text.slice(0, 5000)}
@@ -1899,19 +1913,80 @@ function syncPicCtl(){
   const on = settings.picGen !== false, sw = $('#picSw'), sel = $('#picModeSel');
   if (!sw) return;
   sw.setAttribute('aria-checked', on ? 'true' : 'false'); $('#picSwL').textContent = on ? 'Pictures on' : 'Pictures off';
-  sel.value = settings.picMode === 'auto' ? 'auto' : 'tap'; sel.disabled = !on;
+  sel.value = ['auto', 'key'].includes(settings.picMode) ? settings.picMode : 'tap'; sel.disabled = !on;
   const ms = $('#picMode'); if (ms) ms.value = sel.value;
 }
 $('#picSw').onclick = () => {
   settings.picGen = settings.picGen === false; saveSettings(); syncPicCtl();
   toast(settings.picGen ? 'Pictures on' : 'Pictures off. No new pictures will be made.');
-  if (book){ renderScene(); if (settings.picGen && settings.picMode === 'auto') requestArt(P, true, true); }
+  if (book){ renderScene(); if (settings.picGen && settings.picMode !== 'tap') requestArt(P, true, true); }
 };
 $('#picModeSel').onchange = e => {
   settings.picMode = e.target.value; saveSettings(); syncPicCtl();
-  if (book){ renderScene(); if (settings.picMode === 'auto') requestArt(P, true, true); }
+  if (book){ renderScene(); if (settings.picMode !== 'tap') requestArt(P, true, true); }
 };
-function settled(pg){ const a = artCache.get(pg); return !!a && !(a.status === 'idle' && settings.picMode === 'auto'); }
+/* ---------- key moments: the AI picks which pages deserve a picture ---------- */
+const KEY_LEVELS = {fewer: 8, normal: 6, more: 4};
+const keyMin = () => KEY_LEVELS[settings.keyLevel] || 6;
+const MOMENT_BATCH = 6;
+const momentJobs = new Map();
+const saveMoments = debounce(async () => { if (db && book) try { await bref().update({moments: book.moments}); } catch(e){} }, 800);
+// Score a batch of pages for how much they deserve a picture. Uses only the page text itself.
+function scoreMoments(page){
+  const start = Math.floor((page - 1) / MOMENT_BATCH) * MOMENT_BATCH + 1;
+  if (momentJobs.has(start)) return momentJobs.get(start);
+  const job = (async () => {
+    if (!textReady()) return;
+    const end = Math.min(book.numPages, start + MOMENT_BATCH - 1);
+    const pages = [];
+    for (let p = start; p <= end; p++) pages.push(`[Page ${p}]\n${(book.pages[p - 1] || []).join('\n\n').slice(0, 3500)}`);
+    const r = await callText(`You choose which pages of the book "${book.title}" get an illustration in an illustrated e-reader. Pictures cost money, so only pages where something important or striking HAPPENS should get one.
+
+Score each page from 0 to 10:
+- 9-10: a major event: a battle or fight, a death, a big reveal or turning point, a dramatic escape, a creature or magic shown for the first time, the climax of a chapter.
+- 7-8: clear action or a strong visual moment: a chase, a confrontation, arriving somewhere new and striking, an important character's first appearance, an emotional peak.
+- 4-6: something happens, but it is quieter: a tense conversation, travel with some description, a small discovery.
+- 0-3: little to see: reflection, plain dialogue, recaps, letters, front or back matter.
+Judge each page on its own text. Reply with JSON only: {"pages":[{"page":${start},"score":7,"what":"under 8 words"}]}
+
+${pages.join('\n\n')}`, {modelTier: 'quick', maxTokens: 600});
+    const raw = String((r && r.text) || '');
+    let j = null; try { j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch(e){}
+    book.moments = book.moments || {};
+    for (let p = start; p <= end; p++){
+      const x = j && Array.isArray(j.pages) && j.pages.find(y => Number(y.page) === p);
+      book.moments[p] = x ? {s: Math.max(0, Math.min(10, Math.round(Number(x.score) || 0))), w: String(x.what || '').slice(0, 60)} : {s: 5, w: ''};
+    }
+    saveMoments();
+  })().catch(e => aiError(e)).finally(() => momentJobs.delete(start));
+  momentJobs.set(start, job);
+  return job;
+}
+const momentOf = p => book && book.moments && book.moments[p];
+// A page gets a picture when it scores high enough. Pages right after a picture need a higher
+// score, so one long scene doesn't get a picture on every page.
+function isKeyPage(p){
+  const m = momentOf(p); if (!m) return null;
+  if (m.s < keyMin()) return false;
+  const prev = momentOf(p - 1);
+  if (prev && prev.s >= keyMin() && prev.s >= m.s && m.s < 9) return false;
+  return true;
+}
+async function keyDecision(p){
+  if (!momentOf(p)) await scoreMoments(p);
+  return isKeyPage(p);
+}
+// The newest earlier page that has a picture, for showing on in-between pages.
+async function earlierPicture(p){
+  for (let k = p - 1; k >= Math.max(1, p - 40); k--){
+    const a = artCache.get(k);
+    if (a && a.status === 'ready') return k;
+    if (a || !db) continue;
+    try { const s = await withTimeout(bref().collection('art').doc(String(k)).get()); if (s.exists){ const d = s.data(); setArt(k, d.svg, d.img); if (artCache.get(k).status === 'ready') return k; } } catch(e){}
+  }
+  return 0;
+}
+function settled(pg){ const a = artCache.get(pg); return !!a && !(a.status === 'idle' && (settings.picMode === 'auto' || (settings.picMode === 'key' && a.skip !== keyMin()))); }
 function requestArt(page, front, now, force, draw){
   if (!book || page < 1 || page > book.numPages) return;
   if (settled(page) && !force && !draw) { if (front) renderScene(); return; }
@@ -1941,13 +2016,19 @@ async function loadArt(job){
   if (db && !job.force){
     try { const s = await withTimeout(bref().collection('art').doc(String(page)).get()); if (s.exists){ const d = s.data(); setArt(page, d.svg, d.img); return; } } catch(e){}
   }
-  if (settings.picGen === false || (settings.picMode !== 'auto' && !job.draw && !job.force)){ artCache.set(page, {status:'idle'}); return; }
+  if (settings.picGen === false || (settings.picMode === 'tap' && !job.draw && !job.force)){ artCache.set(page, {status:'idle'}); return; }
+  if (settings.picMode === 'key' && !job.draw && !job.force){
+    const k = await keyDecision(page);
+    if (k === null){ artCache.set(page, {status:'idle'}); return; }   // couldn't score it (AI off or an error)
+    if (!k){ artCache.set(page, {status:'idle', skip: keyMin()}); return; }
+  }
   if (!picReady() || Date.now() < backoffUntil) return;
   const text = (book.pages[page-1] || []).join('\n\n');
   if (text.length < 150){ artCache.set(page, {status:'none'}); return; }
   if (settings.picSource === 'openai'){
     try {
-      const d = await openaiPicture({kind:'page', page, key:'p' + page, text, label:'page ' + page}, true);
+      const mo = settings.picMode === 'key' && momentOf(page);
+      const d = await openaiPicture({kind:'page', page, key:'p' + page, text, label:'page ' + page, focus: mo && mo.w}, true);
       if (d === 'NONE'){ artCache.set(page, {status:'none'}); try { await bref().collection('art').doc(String(page)).set({page, svg:'NONE'}); } catch(e){} return; }
       setArt(page, null, d);
       try { await bref().collection('art').doc(String(page)).set({page, img: d}); } catch(e){}
