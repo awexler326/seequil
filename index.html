@@ -2132,10 +2132,19 @@ function midSentence(text, n){
   const re = midRes.get(n) || midRes.set(n, new RegExp('(?<!^\\s*)(?<![.!?…"“”‘’:;(\\[—–-]\\s*)(?<![\\p{L}\\p{N}])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'u')).get(n);
   return re.test(text);
 }
-const mentioned = (text, en) => (en.narrator && FP_RE.test(text)) || namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
+const mentioned = (text, en) => (en.narrator && narratorSays(text)) || namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
 
 /* ---------- first-person narrator: "I", "me" and "my" are a named character ---------- */
 const FP_RE = /(?<![\p{L}’'])(I|me|my|myself|mine|I’m|I'm|I’ve|I've|I’d|I'd|I’ll|I'll)(?![\p{L}])/u;
+// Narration only: remove what characters say out loud, so another character's "I have brown hair" is never taken
+// for the narrator. Handles “curly”, "straight" and British ‘single’ quotes, and quotes that run on past a paragraph.
+function narrationOnly(t){
+  return String(t)
+    .replace(/“[^”]*(”|$)/g, ' ')
+    .replace(/"[^"\n]*("|$)/g, ' ')
+    .replace(/(^|[\s(\[—–-])‘(?:[^’]|’(?=\p{L}))*(’(?!\p{L})|$)/gu, '$1 ');
+}
+const narratorSays = t => FP_RE.test(narrationOnly(t));
 let narratorBusy = false, narratorLast = -99;
 const saveNarrator = debounce(async () => { if (db && book) try { await bref().update({narrator: book.narrator}); } catch(e){} }, 400);
 const narratorName = () => book && book.narrator && book.narrator.pov === 'first' && book.narrator.name ? book.narrator.name : '';
@@ -2181,7 +2190,7 @@ function addNarrator(list){
   en.narrator = true;
   return list;
 }
-const narratorLine = () => narratorName() ? `This book is told in the first person by ${narratorName()}. In the narration, "I", "me" and "my" mean ${narratorName()}.` : '';
+const narratorLine = () => narratorName() ? `This book is told in the first person by ${narratorName()}. In the narration, "I", "me" and "my" mean ${narratorName()}; inside quotation marks, "I" is whoever is speaking.` : '';
 
 /* ---------- series: earlier books' memory carries into the next book ---------- */
 const seriesKey = s => s && s.name ? s.name.trim().toLowerCase() : '';
@@ -2396,7 +2405,7 @@ Rules:
 - aliases: other proper names the text uses for it on these pages, exactly as written (for example a first name alone).
 - For an entity NOT in KNOWN ENTITIES: "firstPage" = the page where it first appears, and "description" = one sentence on who or what it is, using ONLY what that first page says.
 - type is one of: character, place, event, group, thing.
-${narratorName() ? `- The book is narrated in the first person by ${narratorName()}: "I", "me" and "my" in the narration mean ${narratorName()}. Record what happens to the narrator under the name ${narratorName()}.\n` : (book.narrator && book.narrator.pov === 'first' ? '- The narrator speaks as "I". If these pages state the narrator\'s own name, record the narrator as a character under that name.\n' : '')}- Skip the author, publisher and front matter. Skip entities with nothing meaningful here.
+${narratorName() ? `- The book is narrated in the first person by ${narratorName()}: "I", "me" and "my" in the narration mean ${narratorName()}. Inside quotation marks, "I" is whoever is speaking, not necessarily the narrator. Record what happens to the narrator under the name ${narratorName()}.\n` : (book.narrator && book.narrator.pov === 'first' ? '- The narrator speaks as "I". If these pages state the narrator\'s own name, record the narrator as a character under that name.\n' : '')}- Skip the author, publisher and front matter. Skip entities with nothing meaningful here.
 Reply with JSON only, no fences:
 {"entities":[{"name":"","type":"","aliases":[],"firstPage":0,"description":"","facts":[{"page":0,"text":""}]}]}
 
@@ -2725,7 +2734,7 @@ function lookCandidates(en, page, fromPage){
   for (let pg = fromPage || 1; pg <= page; pg++){
     const ps = book.pages[pg - 1] || [];
     ps.forEach((t, i) => {
-      if (!names.some(n => mentions(t, n))){ if (en.narrator && FP_RE.test(t) && lookScore(t)) out.push({pg, i, t, sc: lookScore(t) * 2, near: false, self: true}); return; }
+      if (!names.some(n => mentions(t, n))){ if (en.narrator && narratorSays(t) && lookScore(narrationOnly(t))) out.push({pg, i, t, sc: lookScore(t) * 2, near: false, self: true}); return; }
       out.push({pg, i, t, sc: lookScore(t) * 2 + 1, near: false});
       for (let j = i + 1; j <= i + 2 && j < ps.length; j++){ if (names.some(n => mentions(ps[j], n)) || book.entities.some(o => o !== en && o.type === 'character' && mentioned(ps[j], o))) break; const sc = lookScore(ps[j]); if (sc) out.push({pg, i: j, t: ps[j], sc, near: true}); }
     });
@@ -2757,7 +2766,7 @@ async function buildLook(en, page, force){
 
 Go through the excerpts carefully and find EVERY physical detail about ${en.name}: ${details}.
 - Excerpts marked "right after a paragraph naming ${en.name}" often describe them as he, she or they. Use those details only if they clearly refer to ${en.name}, not to someone else in the scene.
-${en.narrator ? `- ${en.name} narrates this book. In excerpts marked "told by ${en.name} as I", "I", "me" and "my" mean ${en.name}. Use only details about ${en.name} themself ("my hair", "I was tall", their reflection), never about people ${en.name} describes.\n` : ''}- Copy stated details exactly. "Red hair with a white streak" means red hair with a white streak, never brown hair. "Tall" or "towered over" means tall.
+${en.narrator ? `- ${en.name} narrates this book. In excerpts marked "told by ${en.name} as I", "I", "me" and "my" in the narration mean ${en.name}. Inside quotation marks, "I" is whoever is speaking: another character saying "I have brown hair" is about that character, not ${en.name}. Use only details about ${en.name} themself ("my hair", "I was tall", their reflection), never about people ${en.name} describes.\n` : ''}- Copy stated details exactly. "Red hair with a white streak" means red hair with a white streak, never brown hair. "Tall" or "towered over" means tall.
 - Only for things the excerpts never mention, pick one plain detail that fits the setting, and list it in "guessed". Never guess something the text states, and never contradict the text.${prev ? `\n- PREVIOUS LOOK below was written earlier. The excerpts always win over it. Keep its other details.` : ''}
 - Use only these excerpts and notes, never outside knowledge of the book.
 
