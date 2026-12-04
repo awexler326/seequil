@@ -1018,7 +1018,7 @@ async function openBook(id, atPage){
     const m = meta.data();
     const pages = [];
     pg.docs.map(d => d.data()).sort((a,b)=>a.g-b.g).forEach(g => (g.pages||[]).forEach(p => pages.push(p.paras || [])));
-    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
+    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, narrator: m.narrator || null, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
     cx.docs.forEach(d => { const c = d.data(); book.codex.set(c.idx, c); });
     await loadPortraits();
     Object.assign(book, {priorLooks: {}, priorPortraits: {}, priorVoices: {}, priorGenders: {}, priorMain: {}});
@@ -1520,7 +1520,7 @@ async function writeImagePrompt(t, allowNone){
 - Describe each character exactly as their look below says. Never change their hair, eye or skin color, age, build or clothing.
 - Use only what the text shows. Nothing from later in the book, even if you recognize it.
 - End with exactly this style: ${settings.style || DEFAULT_STYLE}. No text or lettering in the image.${allowNone ? '\n- If the text has no scene to picture (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.' : ''}
-${known ? 'Known characters and places:\n' + known + '\n' : ''}${t.focus ? 'This page was picked for its key moment (' + t.focus + '). Show that moment.\n' : ''}
+${known ? 'Known characters and places:\n' + known + '\n' : ''}${narratorLine() ? narratorLine() + ' When ' + narratorName() + ' is in the scene, call them ' + narratorName() + ' and draw them as their look says.\n' : ''}${t.focus ? 'This page was picked for its key moment (' + t.focus + '). Show that moment.\n' : ''}
 TEXT:
 """
 ${t.text.slice(0, 5000)}
@@ -2040,7 +2040,7 @@ async function loadArt(job){
   const prompt = `You are the illustrator for an illustrated e-reader. Draw ONE illustration for this page of the book "${book.title}", showing the most important moment or setting on the page.
 ${ART_RULES}
 - If the scene changes partway through the page, pick one scene and draw only the people present in it.
-- If the page has no scene (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.
+${narratorLine() ? '- ' + narratorLine() + '\n' : ''}- If the page has no scene (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.
 ${known ? 'Characters and places on this page. Draw every character exactly as described here (same hair, eye and skin color, age, build and clothing in every picture):\n' + known + '\n' : ''}
 PAGE ${page}:
 """
@@ -2132,7 +2132,56 @@ function midSentence(text, n){
   const re = midRes.get(n) || midRes.set(n, new RegExp('(?<!^\\s*)(?<![.!?…"“”‘’:;(\\[—–-]\\s*)(?<![\\p{L}\\p{N}])' + n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'u')).get(n);
   return re.test(text);
 }
-const mentioned = (text, en) => namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
+const mentioned = (text, en) => (en.narrator && FP_RE.test(text)) || namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
+
+/* ---------- first-person narrator: "I", "me" and "my" are a named character ---------- */
+const FP_RE = /(?<![\p{L}’'])(I|me|my|myself|mine|I’m|I'm|I’ve|I've|I’d|I'd|I’ll|I'll)(?![\p{L}])/u;
+let narratorBusy = false, narratorLast = -99;
+const saveNarrator = debounce(async () => { if (db && book) try { await bref().update({narrator: book.narrator}); } catch(e){} }, 400);
+const narratorName = () => book && book.narrator && book.narrator.pov === 'first' && book.narrator.name ? book.narrator.name : '';
+// Work out, from pages read so far only, whether the book is told as "I" and by whom.
+async function detectNarrator(){
+  if (!book || narratorBusy || !textReady()) return;
+  const n = book.narrator;
+  if (n && (n.manual || n.pov === 'third' || n.pov === 'mixed' || (n.pov === 'first' && n.name))) return;
+  if (P - narratorLast < 6 && narratorLast > 0) return;
+  narratorBusy = true; narratorLast = P;
+  const bid = book.id;
+  try {
+    let txt = '';
+    for (let p = Math.max(1, P - 14); p <= P && txt.length < 12000; p++) txt += `\n[Page ${p}]\n` + (book.pages[p - 1] || []).join('\n');
+    if (txt.replace(/\s/g, '').length < 400) return;
+    const r = await callText(`Read these pages of the book "${book.title}" and answer two questions, using ONLY these pages and no outside knowledge of the book.
+1. Is the story narrated in the first person (the narrator calls themself "I" outside of dialogue)? Answer "first", "third", or "mixed" (chapters switch between different narrators).
+2. If first person: what is the narrator's own name, if these pages state it (the narrator says it, or someone calls the narrator by it)? Otherwise null.
+Reply with JSON only: {"pov": "first", "name": "Full Name or null", "aliases": ["other names used for the narrator on these pages"]}
+
+${txt}`, {modelTier: 'quick', maxTokens: 200});
+    if (!book || book.id !== bid) return;
+    const raw = String((r && r.text) || '');
+    let j = null; try { j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch(e){}
+    if (!j || !['first', 'third', 'mixed'].includes(j.pov)) return;
+    const name = j.pov === 'first' && j.name && j.name !== 'null' ? String(j.name).trim().slice(0, 80) : '';
+    book.narrator = {pov: j.pov, name, aliases: (Array.isArray(j.aliases) ? j.aliases : []).map(String).filter(a => a && a !== name).slice(0, 6), page: P};
+    saveNarrator();
+    if (name){ rebuildEntities(); toast(`Seequil noticed this book is told by ${name}, so “I” and “me” now mean ${name} in pictures and memory.`); }
+  } catch(e){ aiError(e); } finally { narratorBusy = false; }
+}
+function addNarrator(list){
+  const name = narratorName();
+  list.forEach(en => { en.narrator = false; });
+  if (!name) return list;
+  const keys = [name, ...(book.narrator.aliases || [])].map(k => k.toLowerCase());
+  let en = list.find(e => [e.name, ...e.aliases].some(k => keys.includes(k.toLowerCase())));
+  if (!en){
+    en = {id: slug(name), name, type: 'character', aliases: new Set(), description: 'The narrator, who tells the story as “I”.', descPage: book.narrator.page || 1, facts: [], firstPage: Math.min(book.narrator.page || 1, P || 1)};
+    list.push(en);
+  }
+  (book.narrator.aliases || []).forEach(a => a !== en.name && en.aliases.add(a));
+  en.narrator = true;
+  return list;
+}
+const narratorLine = () => narratorName() ? `This book is told in the first person by ${narratorName()}. In the narration, "I", "me" and "my" mean ${narratorName()}.` : '';
 
 /* ---------- series: earlier books' memory carries into the next book ---------- */
 const seriesKey = s => s && s.name ? s.name.trim().toLowerCase() : '';
@@ -2302,11 +2351,12 @@ function rebuildEntities(){
     }
   }
   list.forEach(en => en.facts.sort((a,b) => a.page - b.page));
-  book.entities = mergePrior(list.filter(en => en.firstPage !== Infinity));
+  book.entities = addNarrator(mergePrior(list.filter(en => en.firstPage !== Infinity)));
 }
 function setMemLbl(t){ $('#memLbl').textContent = t || ''; }
 const MEM_PAR = 4; // batches worked on at the same time when catching up
 async function ensureCodex(all){
+  detectNarrator();
   if (!book || !aiReady() || codexBusy || Date.now() < backoffUntil) return;
   const last = Math.floor((book.numPages - 1) / CHUNK);
   const target = all ? last : Math.min(last, Math.floor((P - 1) / CHUNK) + 1);
@@ -2346,7 +2396,7 @@ Rules:
 - aliases: other proper names the text uses for it on these pages, exactly as written (for example a first name alone).
 - For an entity NOT in KNOWN ENTITIES: "firstPage" = the page where it first appears, and "description" = one sentence on who or what it is, using ONLY what that first page says.
 - type is one of: character, place, event, group, thing.
-- Skip the author, publisher and front matter. Skip entities with nothing meaningful here.
+${narratorName() ? `- The book is narrated in the first person by ${narratorName()}: "I", "me" and "my" in the narration mean ${narratorName()}. Record what happens to the narrator under the name ${narratorName()}.\n` : (book.narrator && book.narrator.pov === 'first' ? '- The narrator speaks as "I". If these pages state the narrator\'s own name, record the narrator as a character under that name.\n' : '')}- Skip the author, publisher and front matter. Skip entities with nothing meaningful here.
 Reply with JSON only, no fences:
 {"entities":[{"name":"","type":"","aliases":[],"firstPage":0,"description":"","facts":[{"page":0,"text":""}]}]}
 
@@ -2675,7 +2725,7 @@ function lookCandidates(en, page, fromPage){
   for (let pg = fromPage || 1; pg <= page; pg++){
     const ps = book.pages[pg - 1] || [];
     ps.forEach((t, i) => {
-      if (!names.some(n => mentions(t, n))) return;
+      if (!names.some(n => mentions(t, n))){ if (en.narrator && FP_RE.test(t) && lookScore(t)) out.push({pg, i, t, sc: lookScore(t) * 2, near: false, self: true}); return; }
       out.push({pg, i, t, sc: lookScore(t) * 2 + 1, near: false});
       for (let j = i + 1; j <= i + 2 && j < ps.length; j++){ if (names.some(n => mentions(ps[j], n)) || book.entities.some(o => o !== en && o.type === 'character' && mentioned(ps[j], o))) break; const sc = lookScore(ps[j]); if (sc) out.push({pg, i: j, t: ps[j], sc, near: true}); }
     });
@@ -2688,7 +2738,7 @@ function lookExcerpts(en, page){
   if (pick.length < 4) pick.push(...c.filter(x => !pick.includes(x)).slice(0, 4 - pick.length));
   pick.sort((a, b) => a.pg - b.pg || a.i - b.i);
   let total = 0; const parts = [];
-  for (const x of pick){ const s = `[p. ${x.pg}${x.near ? ', right after a paragraph naming ' + en.name : ''}] ${x.t.slice(0, 1200)}`; if (total + s.length > 14000) break; parts.push(s); total += s.length; }
+  for (const x of pick){ const s = `[p. ${x.pg}${x.near ? ', right after a paragraph naming ' + en.name : x.self ? ', told by ' + en.name + ' as "I"' : ''}] ${x.t.slice(0, 1200)}`; if (total + s.length > 14000) break; parts.push(s); total += s.length; }
   return parts.join('\n\n');
 }
 async function buildLook(en, page, force){
@@ -2707,7 +2757,7 @@ async function buildLook(en, page, force){
 
 Go through the excerpts carefully and find EVERY physical detail about ${en.name}: ${details}.
 - Excerpts marked "right after a paragraph naming ${en.name}" often describe them as he, she or they. Use those details only if they clearly refer to ${en.name}, not to someone else in the scene.
-- Copy stated details exactly. "Red hair with a white streak" means red hair with a white streak, never brown hair. "Tall" or "towered over" means tall.
+${en.narrator ? `- ${en.name} narrates this book. In excerpts marked "told by ${en.name} as I", "I", "me" and "my" mean ${en.name}. Use only details about ${en.name} themself ("my hair", "I was tall", their reflection), never about people ${en.name} describes.\n` : ''}- Copy stated details exactly. "Red hair with a white streak" means red hair with a white streak, never brown hair. "Tall" or "towered over" means tall.
 - Only for things the excerpts never mention, pick one plain detail that fits the setting, and list it in "guessed". Never guess something the text states, and never contradict the text.${prev ? `\n- PREVIOUS LOOK below was written earlier. The excerpts always win over it. Keep its other details.` : ''}
 - Use only these excerpts and notes, never outside knowledge of the book.
 
@@ -2722,7 +2772,7 @@ Reply with JSON only:
     const text = String((j && j.look) || (raw.includes('{') ? '' : raw)).trim().replace(/^["“]|["”]$/g, '');
     if (!text) return null;
     const guessed = j && Array.isArray(j.guessed) ? j.guessed.map(String).slice(0, 12) : [];
-    book.looks[en.name] = {text, page, at: Date.now(), v: LOOK_V, guessed};
+    book.looks[en.name] = {text, page, at: Date.now(), v: LOOK_V, guessed, ...(en.narrator ? {narr: true} : {})};
     saveLooks();
     // a portrait drawn from an older, different look would keep the wrong appearance, so redraw it next time
     if (old && old.text && old.text !== text && book.portraits && book.portraits[en.name]) await removePortrait(en.name);
@@ -2737,6 +2787,7 @@ function lookStale(en, page){
   const lk = book.looks[en.name];
   if (!lk || lk.edited) return false;
   if ((lk.v || 1) < LOOK_V && !lk.from) return true;
+  if (en.narrator && !lk.narr) return true;   // written before Seequil knew this character was the narrator
   if (!(lk.guessed || []).length || page - (lk.page || 0) < 3) return false;
   return lookCandidates(en, page, (lk.page || 0) + 1).some(x => x.sc >= 2);
 }
@@ -2820,6 +2871,7 @@ function openCard(id){
   const body = panel(en.name, `
     <div class="muted" style="margin-top:-8px;font-size:14px">${label} · first appears on page ${en.firstPage}${aliases.length ? ' · also called ' + esc(aliases.join(', ')) : ''}</div>
     <div class="shield">${svgI('lock')}<span><strong>Spoiler shield on.</strong> Only what you’ve read, through page ${P}.</span></div>
+    ${en.type === 'character' ? `<label class="switch" style="font-size:15px"><input type="checkbox" id="narTog"${en.narrator ? ' checked' : ''}> ${esc(en.name)} is the narrator (the “I” of this book)</label>` : ''}
     ${en.description && en.descPage <= P ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Who or what</h3><p class="desc">${esc(en.description)}</p></div>` : ''}
     <div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">So far</h3><div class="facts">${facts.map(f => f.book ? `<div class="fact"><span class="fbk">${esc(f.book)}</span><span>${esc(f.text)}</span></div>` : `<div class="fact"><button data-pg="${f.page}" aria-label="Go to page ${f.page}">p. ${f.page}</button><span>${esc(f.text)}</span></div>`).join('') || '<span class="muted">No notes yet.</span>'}</div></div>
     ${facts.length >= 3 && aiReady() ? `<div style="display:flex;flex-direction:column;gap:8px"><button class="btn" id="recapBtn" style="align-self:flex-start">Catch me up</button><p class="desc" id="recapT" hidden></p></div>` : ''}
@@ -2836,6 +2888,12 @@ function openCard(id){
     $('#cvPlay').onclick = () => { stopTts(); const u = new SpeechSynthesisUtterance(`Hello. I'm ${en.name}.`); const v = speechSynthesis.getVoices().find(x => x.voiceURI === sel.value); if (v) u.voice = v; u.pitch = Number(pit.value); u.rate = settings.rate; speechSynthesis.speak(u); };
   }
   body.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { closeOverlay(); goPage(+b.dataset.pg); });
+    const nt = $('#narTog'); if (nt) nt.onchange = e => {
+      book.narrator = e.target.checked ? {pov: 'first', name: en.name, aliases: [], page: en.firstPage, manual: true} : {pov: 'third', name: '', aliases: [], page: P, manual: true};
+      saveNarrator(); rebuildEntities();
+      toast(e.target.checked ? `Got it: “I” and “me” mean ${en.name}. Their look will be re-read.` : `${en.name} is no longer the narrator.`);
+      if ($('.panel')) openCard(en.id);
+    };
   if ($('#porUp')){
     const reopen = () => { if ($('.panel')) openCard(en.id); };
     const d = $('#porDraw'); if (d) d.onclick = async () => { d.disabled = true; d.textContent = 'Drawing…'; try { await makePortrait(en, P, true); } catch(e){ aiError(e); } reopen(); };
