@@ -1018,7 +1018,7 @@ async function openBook(id, atPage){
     const m = meta.data();
     const pages = [];
     pg.docs.map(d => d.data()).sort((a,b)=>a.g-b.g).forEach(g => (g.pages||[]).forEach(p => pages.push(p.paras || [])));
-    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, narrator: m.narrator || null, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
+    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, narrator: m.narrator || null, summaries: m.summaries || {}, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
     cx.docs.forEach(d => { const c = d.data(); book.codex.set(c.idx, c); });
     await loadPortraits();
     Object.assign(book, {priorLooks: {}, priorPortraits: {}, priorVoices: {}, priorGenders: {}, priorMain: {}});
@@ -2134,6 +2134,43 @@ function midSentence(text, n){
 }
 const mentioned = (text, en) => (en.narrator && narratorSays(text)) || namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
 
+/* ---------- "Who or what": a short summary of what the reader knows so far ---------- */
+const whoBusy = new Map();
+const saveWho = debounce(async () => { if (db && book) try { await bref().update({summaries: book.summaries}); } catch(e){} }, 800);
+// The saved summary, if it was written from exactly the notes the reader can see now.
+function whoNow(en, facts){
+  const w = book.summaries && book.summaries[en.name];
+  return w && w.n === facts.length && w.upTo === (facts.length ? facts[facts.length - 1].text : '') ? w.text : '';
+}
+function writeWho(en, facts){
+  const key = en.name + ':' + facts.length;
+  if (whoBusy.has(key)) return whoBusy.get(key);
+  const job = (async () => {
+    const intro = en.description && en.descPage <= P ? en.description : '';
+    const kind = {character: 'person', place: 'place', event: 'event', group: 'group', thing: 'thing'}[en.type] || 'thing';
+    const r = await callText(`Write the "Who or what" summary of the ${kind} "${en.name}" for someone reading "${book.title}" who is on page ${P}.
+Use ONLY the notes below, which cover exactly what they have read. Never add anything from outside knowledge of this book or its series, even if you recognize it, and never hint at what comes later.
+${en.narrator ? `${en.name} is the narrator of this book.\n` : ''}Write 2 or 3 sentences, about 60 words at most:
+1. who or what ${en.name} is (role, background, what they're like),
+2. their most important relationships or connections so far,
+3. where things stand for them as of the latest notes.
+Plain, specific language. No list, no page numbers, no heading.
+
+${intro ? 'First described as: ' + intro + '\n' : ''}NOTES, oldest first:
+${facts.map(f => `- ${f.book ? '(' + f.book + ', an earlier book) ' : ''}${f.text}`).join('\n')}
+
+Reply with just the summary.`, {modelTier: 'quick', maxTokens: 220});
+    const t = String((r && r.text) || '').trim().replace(/^["“]|["”]$/g, '');
+    if (!t) return '';
+    book.summaries = book.summaries || {};
+    book.summaries[en.name] = {n: facts.length, upTo: facts.length ? facts[facts.length - 1].text : '', text: t, page: P};
+    saveWho();
+    return t;
+  })().catch(e => { aiError(e); return ''; }).finally(() => whoBusy.delete(key));
+  whoBusy.set(key, job);
+  return job;
+}
+
 /* ---------- first-person narrator: "I", "me" and "my" are a named character ---------- */
 const FP_RE = /(?<![\p{L}’'])(I|me|my|myself|mine|I’m|I'm|I’ve|I've|I’d|I'd|I’ll|I'll)(?![\p{L}])/u;
 // Narration only: remove what characters say out loud, so another character's "I have brown hair" is never taken
@@ -2881,9 +2918,8 @@ function openCard(id){
     <div class="muted" style="margin-top:-8px;font-size:14px">${label} · first appears on page ${en.firstPage}${aliases.length ? ' · also called ' + esc(aliases.join(', ')) : ''}</div>
     <div class="shield">${svgI('lock')}<span><strong>Spoiler shield on.</strong> Only what you’ve read, through page ${P}.</span></div>
     ${en.type === 'character' ? `<label class="switch" style="font-size:15px"><input type="checkbox" id="narTog"${en.narrator ? ' checked' : ''}> ${esc(en.name)} is the narrator (the “I” of this book)</label>` : ''}
-    ${en.description && en.descPage <= P ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Who or what</h3><p class="desc">${esc(en.description)}</p></div>` : ''}
+    ${whoNow(en, facts) || (en.description && en.descPage <= P) ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Who or what</h3><p class="desc" id="whoT">${esc(whoNow(en, facts) || en.description)}</p>${!whoNow(en, facts) && facts.length >= 2 && aiReady() ? '<div class="muted" id="whoBusy" style="font-size:13px">Updating with what you’ve read…</div>' : ''}</div>` : ''}
     <div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">So far</h3><div class="facts">${facts.map(f => f.book ? `<div class="fact"><span class="fbk">${esc(f.book)}</span><span>${esc(f.text)}</span></div>` : `<div class="fact"><button data-pg="${f.page}" aria-label="Go to page ${f.page}">p. ${f.page}</button><span>${esc(f.text)}</span></div>`).join('') || '<span class="muted">No notes yet.</span>'}</div></div>
-    ${facts.length >= 3 && aiReady() ? `<div style="display:flex;flex-direction:column;gap:8px"><button class="btn" id="recapBtn" style="align-self:flex-start">Catch me up</button><p class="desc" id="recapT" hidden></p></div>` : ''}
     ${settings.castOn && en.type === 'character' && 'speechSynthesis' in window ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Voice</h3><div class="seg" style="flex-wrap:wrap"><select id="cvSel" aria-label="Voice for ${esc(en.name)}" style="height:44px;border:1px solid var(--line);border-radius:10px;padding:0 8px;max-width:100%">${englishVoices().map(v => `<option value="${esc(v.voiceURI)}">${esc(v.name.replace(/^Microsoft /, '').replace(/ - .*$/, ''))}</option>`).join('')}</select><select id="cvPitch" aria-label="Pitch" style="height:44px;border:1px solid var(--line);border-radius:10px;padding:0 8px"><option value="0.8">Lower</option><option value="1">Normal</option><option value="1.2">Higher</option></select><button class="btn small" id="cvPlay">${svgI('speak').replace('<svg', '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"')}Hear it</button></div></div>` : ''}
     ${KIND[en.type] && (refAllowed(en) || book.portraits[en.name]) ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">${KIND[en.type].ref}</h3>${book.portraits[en.name] ? `<img src="${book.portraits[en.name]}" alt="${KIND[en.type].ref} of ${esc(en.name)}" style="width:160px;border-radius:12px;border:1px solid var(--line)">` : `<div class="muted" style="font-size:14px">No ${KIND[en.type].ref.toLowerCase()} yet. One is drawn the first time ${esc(en.name)} appears in a ChatGPT picture.</div>`}<div class="seg" style="flex-wrap:wrap">${settings.oaKey ? `<button class="btn small" id="porDraw">${book.portraits[en.name] ? 'Redraw' : 'Draw it now'}</button>` : ''}<button class="btn small" id="porUp">Upload my own</button>${book.portraits[en.name] ? '<button class="btn small" id="porDel">Remove</button>' : ''}</div>${book.portraits[en.name] ? `<label class="switch" style="font-size:15px"><input type="checkbox" id="porUse"${(book.refOff || {})[en.name] ? '' : ' checked'}${refAllowed(en) ? '' : ' disabled'}> Use in pictures</label><div class="muted" style="font-size:13px;margin-top:-4px">${refAllowed(en) ? `Turning this off keeps the picture saved here. Pictures use the written look instead.` : `${KIND[en.type].ref}s are off in Settings, so pictures use the written look. This one stays saved.`}</div>` : ''}<div class="seg" style="align-items:center;flex-wrap:wrap"><label for="porWho" style="font-size:14px">Use it for ${esc(en.name)}:</label><select id="porWho" style="height:40px;border:1px solid var(--line);border-radius:10px;padding:0 8px"><option value="">Automatic (${isMain(en) && !(book.mainOverride || {})[en.name] ? KIND[en.type].key + ', yes' : ((book.mainOverride || {})[en.name] ? KIND[en.type].key : 'not a ' + KIND[en.type].key + ' yet')})</option><option value="yes"${(book.mainOverride || {})[en.name] === 'yes' ? ' selected' : ''}>Always</option><option value="no"${(book.mainOverride || {})[en.name] === 'no' ? ' selected' : ''}>Never</option></select></div><div class="muted" style="font-size:13px">${(book.refOff || {})[en.name] || !refAllowed(en) ? `Not used in pictures right now.` : (en.type === 'character' && settings.portraitScope === 'all') || isMain(en) ? `Pictures with ${esc(en.name)} are guided by this.` : `${esc(en.name)} isn’t a ${KIND[en.type].key}, so pictures use the written look below.`}</div></div>` : ''}
     ${KIND[en.type] ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Look in pictures</h3><textarea id="lookTx" class="search" style="height:auto;min-height:96px;padding:10px 12px;line-height:1.45;resize:vertical" aria-label="How ${esc(en.name)} looks in pictures" placeholder="Made from the book the first time ${esc(en.name)} is drawn.">${esc(lookLine(en))}</textarea><div class="seg" style="flex-wrap:wrap"><button class="btn small" id="lookSave">Save look</button>${aiReady() ? `<button class="btn small" id="lookRe">${lookLine(en) ? 'Re-read from book' : 'Create now'}</button>` : ''}</div><div class="muted" style="font-size:13px">${en.type === 'character' ? `Every picture uses this, so ${esc(en.name)} always looks the same. Edit it if the story changes their look, or to fix anything.` : `Pictures use this when ${esc(en.name)} is a ${KIND[en.type].key}${refAllowed(en) ? '' : ' (turn on Key ' + (en.type === 'place' ? 'places' : 'items') + ' under Character portraits in Settings)'}, so it looks the same every time.`}</div></div>` : ''}
@@ -2915,17 +2951,11 @@ function openCard(id){
     $('#lookSave').onclick = () => { const v = $('#lookTx').value.trim(); if (v){ book.looks[en.name] = {text: v, page: P, edited: true, at: Date.now()}; } else delete book.looks[en.name]; saveLooks(); promptCache.clear(); toast('Look saved. New pictures will use it.'); };
     const re = $('#lookRe'); if (re) re.onclick = async () => { re.disabled = true; re.textContent = 'Reading…'; const lk = await buildLook(en, P, !!lookLine(en)); if ($('#lookTx')){ $('#lookTx').value = lk ? lk.text : $('#lookTx').value; re.disabled = false; re.textContent = 'Re-read from book'; } promptCache.clear(); };
   }
-  const rb = $('#recapBtn');
-  if (rb) rb.onclick = async () => {
-    const key = en.id + ':' + facts.length, out = $('#recapT');
-    if (recapCache.has(key)){ out.hidden = false; out.textContent = recapCache.get(key); return; }
-    rb.disabled = true; rb.textContent = 'Thinking…';
-    try {
-      const r = await sample(`Write a 2–3 sentence recap of "${en.name}" for someone reading "${book.title}". Use ONLY these notes from what they have read so far. Add nothing else, even if you know the book.\n\n${en.description ? 'Intro: ' + en.description + '\n' : ''}${facts.map(f => `${f.book ? f.book + ' (earlier book)' : 'p.' + f.page}: ${f.text}`).join('\n')}\n\nReply with just the recap.`, {modelTier: 'quick'});
-      const t = String((r && r.text) || '').trim(); recapCache.set(key, t);
-      if (out.isConnected){ out.hidden = false; out.textContent = t; rb.remove(); }
-    } catch(e){ aiError(e); if (rb.isConnected){ rb.disabled = false; rb.textContent = 'Catch me up'; } toast('Couldn’t write a recap right now'); }
-  };
+  if (!whoNow(en, facts) && facts.length >= 2 && aiReady()) writeWho(en, facts).then(t => {
+    const out = $('#whoT'), busy = $('#whoBusy');
+    if (busy) busy.remove();
+    if (t && out && out.isConnected) out.textContent = t;
+  });
 }
 
 boot();
