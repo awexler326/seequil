@@ -284,6 +284,25 @@ const svgI = k => `<svg viewBox="0 0 24 24" aria-hidden="true">${ICON[k]}</svg>`
 let db = null, uid = null, downloads = null;
 let activePart = null; const partArt = new Map();
 const DEFAULT_STYLE = 'painterly digital illustration, soft atmospheric light, cohesive muted palette, composition framed to fill the whole image';
+// Ready-made picture styles. Each describes the look itself (no artist names), which image models follow best.
+const STYLE_PRESETS = [
+  ['default', 'Seequil default (painterly)', DEFAULT_STYLE],
+  ['ukiyoe', 'Ukiyo-e (Japanese woodblock)', 'Japanese ukiyo-e woodblock print: bold, clean black outlines of even weight, flat areas of color with no shading, a limited palette of indigo and Prussian blue, vermilion, ochre, soft green and pale paper cream, subtle wood-grain texture and gentle bokashi color gradients in skies and water, stylized waves, clouds, mountains and trees, a flattened sense of space with a high horizon, elegant asymmetrical composition, fine patterns on clothing, on aged washi paper'],
+  ['mannerism', 'Mannerism (late Renaissance)', 'Late Renaissance Mannerist oil painting: elongated, graceful figures with long necks and limbs in twisting, serpentine poses, sculptural bodies with smooth porcelain-like skin, cool unusual colors such as acid pink, pale lemon, sea green and icy blue against deep shadow, crowded, compressed and slightly unreal space, dramatic theatrical gestures, refined and elegant yet uneasy, highly finished brushwork, glazed oil on wood panel'],
+  ['realism', 'Realism (classic oil painting)', '19th-century realist oil painting: true-to-life people with natural proportions and honest, unidealized faces, believable everyday detail in clothing, tools and places, natural daylight or firelight with soft, accurate shadows, earthy, restrained colors, solid academic drawing, careful brushwork with visible texture up close, calm, grounded composition like a museum painting'],
+  ['watercolor', 'Classic fantasy watercolor', 'Delicate traditional watercolor illustration over a fine graphite pencil underdrawing, on textured cream paper, soft translucent washes in a muted earthy palette of sage and moss green, ochre, umber, slate blue and misty grey, hazy atmospheric light and deep aerial perspective, vast ancient landscapes with gnarled trees, weathered stone and ruins, realistic understated figures in simple medieval clothing, quiet timeless mood like a classic book plate, edges fading into the bare paper, no bold outlines, no saturated colors'],
+  ['scifi', 'Gritty sci-fi concept art', 'Gritty cinematic science-fiction concept art, digitally painted with visible textured brushstrokes, dramatic high-contrast lighting with harsh rim light, deep shadows, embers and dust in the air, a palette of rust red, burnt orange and charcoal with gold and steel-blue accents, heroic low camera angles and strong silhouettes like a film still, weathered realistic people, epic scale, raw intense mood'],
+  ['baroque', 'Baroque (dramatic light and shadow)', 'Baroque oil painting with dramatic chiaroscuro: figures lit by a single strong light source against deep, near-black shadow, rich warm colors of crimson, gold and umber, realistic, expressive faces and hands, a frozen moment of intense action or emotion, diagonal, dynamic composition, heavy drapery, glossy varnished oil on canvas'],
+  ['impressionism', 'Impressionism', 'Impressionist oil painting: loose, visible, broken brushstrokes and dabs of pure color, shimmering natural light and its effect on color, soft edges with little fine detail, bright, airy palette with colored shadows in violet and blue, the feeling of a fleeting moment, painted outdoors, thick paint texture'],
+  ['prerapha', 'Pre-Raphaelite', 'Pre-Raphaelite painting: jewel-bright, saturated colors of emerald, deep red and gold, crisp, highly detailed rendering of every leaf, flower and fabric fold, romantic medieval and legendary subjects, flowing hair and rich embroidered robes, luminous skin, lush natural settings, poetic, dreamlike and melancholy mood, painted on a white ground for glowing color'],
+  ['artnouveau', 'Art Nouveau', 'Art Nouveau illustration: graceful flowing lines and whiplash curves, decorative frames of vines, flowers and ornamental halos, flat soft colors of sage, mustard, dusty rose and gold, elegant stylized figures with flowing hair and robes, strong clean outlines, poster-like decorative composition, vintage lithograph texture'],
+  ['inkwash', 'Ink and wash (sumi-e)', 'East Asian ink-wash painting: expressive black ink brushstrokes from bold to hair-thin, soft grey washes and misty empty space, mountains, trees and figures suggested in a few confident strokes, minimal touches of muted color, rice-paper texture, calm, contemplative mood, generous negative space'],
+  ['graphicnovel', 'Graphic novel', 'Modern graphic novel art: confident inked line work with heavy blacks and spot shadows, bold cel-shaded color with a moody, limited palette, dynamic cinematic panels and angles, expressive faces, strong silhouettes, crisp, clean finish, a single full-bleed panel'],
+  ['pulp', 'Vintage pulp paperback', 'Vintage 1960s pulp paperback cover painting: bold, saturated gouache colors, dramatic action poses, strong directional lighting, slightly exaggerated heroic figures, painterly backgrounds that fade into soft color, visible brush texture, aged paper grain and slight color fading, thrilling, adventurous mood'],
+  ['storybook', 'Storybook gouache', 'Warm storybook gouache illustration: soft matte colors, gentle rounded shapes, cozy textured brushwork, warm golden light, charming, slightly simplified characters with expressive faces, rich environmental detail, whimsical and inviting mood, like a classic illustrated children’s book for older readers'],
+  ['noir', 'Charcoal noir', 'Moody charcoal and graphite drawing: deep blacks, smudged soft greys and sharp white highlights, strong contrast and long shadows, rough expressive strokes, grainy paper texture, mostly monochrome with an optional single muted accent color, tense, mysterious atmosphere'],
+];
+const presetFor = st => (STYLE_PRESETS.find(x => x[2] === (st || DEFAULT_STYLE)) || [])[0] || 'custom';
 let settings = {ai:false, fs:19, rate:1, voice:'', style: DEFAULT_STYLE, picSource:'openai', picQuality:'low', picMode:'tap', imgFit:'contain', picGen:true, castOn:true, portraits:false, refCost:0.006, portraitScope:'main', mainCount:4, refPlaces:false, refThings:false, mainPlaces:3, mainThings:3, textProvider:'openai', oaKey:'', anKey:'', budget:3, spend:{},
   oaText:'gpt-6-luna', oaImage:'gpt-image-2.5-flare', anModel:'claude-sonnet-5-5', anQuick:'claude-haiku-5-5', costLow:0.007, costMed:0.014, oaIn:0.1, oaOut:0.5, anIn:3, anOut:15};
 let book = null, P = 1;
@@ -1325,7 +1344,9 @@ $('#setBtn').onclick = () => {
     <div class="field"><label for="txtSrc">Memory and prompts use</label><select id="txtSrc">
       <option value="openai"${sel('openai', settings.textProvider)}>OpenAI (cheapest)</option>
       <option value="anthropic"${sel('anthropic', settings.textProvider)}>Claude (Anthropic key)</option></select></div>
-    <div class="field"><label for="styleIn">Picture style</label><input class="search" id="styleIn" value="${esc(settings.style || DEFAULT_STYLE)}"><div class="muted" style="font-size:14px">Added to every picture prompt so pictures keep one look.</div></div>
+    <div class="field"><label for="stylePick">Picture style</label><select id="stylePick">${STYLE_PRESETS.map(([k, n]) => `<option value="${k}"${presetFor(settings.style) === k ? ' selected' : ''}>${esc(n)}</option>`).join('')}<option value="custom"${presetFor(settings.style) === 'custom' ? ' selected' : ''}>Custom (my own words)</option></select>
+      <label for="styleIn" class="muted" style="font-size:14px">Style description (pick a style above, or write or tweak your own)</label><textarea id="styleIn" rows="4" style="width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;font-size:14px;resize:vertical">${esc(settings.style || DEFAULT_STYLE)}</textarea>
+      <div class="muted" style="font-size:14px">Added to every picture prompt so pictures keep one look. After switching, redraw character portraits so old ones don’t pull pictures back to the old style.</div></div>
     <h3 class="h3">API keys</h3>
     <div class="field"><label for="oaKey">OpenAI API key</label><input class="search" type="password" id="oaKey" autocomplete="off" spellcheck="false" placeholder="sk-…" value="${esc(settings.oaKey)}"></div>
     <div class="field"><label for="anKey">Anthropic API key (optional, for Claude)</label><input class="search" type="password" id="anKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" value="${esc(settings.anKey)}"></div>
@@ -1373,7 +1394,14 @@ $('#setBtn').onclick = () => {
   ['costLow','costMed','refCost','oaIn','oaOut','anIn','anOut'].forEach(k => bind(k, k, n));
   $('#budIn').addEventListener('change', () => { $('#spentV').textContent = spentLine(); });
   $('#spReset').onclick = () => { settings.spend = {month: monthNow(), usd: 0}; saveSettings(); $('#spentV').textContent = spentLine(); renderScene(); };
-  $('#styleIn').onchange = e => { settings.style = e.target.value.trim() || DEFAULT_STYLE; saveSettings(); };
+  $('#styleIn').onchange = e => { settings.style = e.target.value.trim() || DEFAULT_STYLE; saveSettings(); $('#stylePick').value = presetFor(settings.style); };
+  $('#styleIn').oninput = e => { $('#stylePick').value = presetFor(e.target.value.trim()); };
+  $('#stylePick').onchange = e => {
+    const pr = STYLE_PRESETS.find(x => x[0] === e.target.value);
+    if (!pr){ $('#styleIn').focus(); return; }   // Custom: keep the words and let them edit
+    settings.style = pr[2]; saveSettings(); $('#styleIn').value = pr[2];
+    toast(`Picture style: ${pr[1]}. New pictures will use it.`);
+  };
   $('#connTest').onclick = () => testConnection($('#connOut'));
   $('#syncConn').onclick = () => connectSync($('#syncOut'));
   $('#syncNowBtn').onclick = () => syncNow(true);
