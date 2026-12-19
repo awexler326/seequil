@@ -304,7 +304,7 @@ const STYLE_PRESETS = [
 ];
 const presetFor = st => (STYLE_PRESETS.find(x => x[2] === (st || DEFAULT_STYLE)) || [])[0] || 'custom';
 let settings = {ai:false, fs:19, rate:1, voice:'', style: DEFAULT_STYLE, picSource:'openai', picQuality:'low', picMode:'tap', imgFit:'contain', picGen:true, castOn:true, portraits:false, refCost:0.006, portraitScope:'main', mainCount:4, refPlaces:false, refThings:false, mainPlaces:3, mainThings:3, textProvider:'openai', oaKey:'', anKey:'', budget:3, spend:{},
-  oaText:'gpt-6-luna', oaImage:'gpt-image-2.5-flare', anModel:'claude-sonnet-5-5', anQuick:'claude-haiku-5-5', costLow:0.007, costMed:0.014, oaIn:0.1, oaOut:0.5, anIn:3, anOut:15};
+  oaText:'gpt-6-luna', oaImage:'gpt-image-2.5-flare', anModel:'claude-sonnet-5-5', anQuick:'claude-haiku-5-5', costLow:0.007, costMed:0.014, costHigh:0.08, continuity:true, oaIn:0.1, oaOut:0.5, anIn:3, anOut:15};
 let book = null, P = 1;
 let aiBlocked = false, backoffUntil = 0;
 
@@ -375,7 +375,7 @@ function addSpend(usd){ if (!(usd > 0)) return; settings.spend = {month: monthNo
 const spentLine = () => `Spent this month (estimate): $${spentThisMonth().toFixed(2)}${settings.budget > 0 ? ' of $' + Number(settings.budget).toFixed(2) : ''}`;
 const budgetHit = () => settings.budget > 0 && spentThisMonth() >= settings.budget;
 function checkBudget(est){ if (settings.budget > 0 && spentThisMonth() + est > settings.budget) throw {code: 'budget'}; }
-const picCost = () => settings.picQuality === 'medium' ? Number(settings.costMed) : Number(settings.costLow);
+const picCost = () => settings.picQuality === 'high' ? Number(settings.costHigh || 0.08) : settings.picQuality === 'medium' ? Number(settings.costMed) : Number(settings.costLow);
 function textProvider(want){
   const p = want || settings.textProvider;
   if (p === 'anthropic' && settings.anKey) return 'anthropic';
@@ -1340,7 +1340,10 @@ $('#setBtn').onclick = () => {
       <div class="muted" style="font-size:14px">The most-mentioned places and items get a written look and a reference picture, so they stay the same in every picture. A picture uses at most 3 characters and 2 places or items as guides. Set any of them to Always or Never on their memory card.</div></div>
     <div class="field"><label for="picQ">ChatGPT picture quality</label><select id="picQ">
       <option value="low"${sel('low', settings.picQuality)}>Low (about $${Number(settings.costLow).toFixed(3)} each)</option>
-      <option value="medium"${sel('medium', settings.picQuality)}>Medium (about $${Number(settings.costMed).toFixed(3)} each)</option></select></div>
+      <option value="medium"${sel('medium', settings.picQuality)}>Medium (about $${Number(settings.costMed).toFixed(3)} each)</option>
+      <option value="high"${sel('high', settings.picQuality)}>High (about $${Number(settings.costHigh || 0.08).toFixed(3)} each)</option></select>
+      <label class="switch" style="font-size:15px;margin-top:6px"><input type="checkbox" id="contTog"${settings.continuity !== false ? ' checked' : ''}> Keep scenes consistent from page to page</label>
+      <div class="muted" style="font-size:13px">When a page continues the same scene, the previous picture is sent along so the setting and people match. Adds about $${Number(settings.refCost || 0.006).toFixed(3)} to those pictures.</div></div>
     <div class="field"><label for="txtSrc">Memory and prompts use</label><select id="txtSrc">
       <option value="openai"${sel('openai', settings.textProvider)}>OpenAI (cheapest)</option>
       <option value="anthropic"${sel('anthropic', settings.textProvider)}>Claude (Anthropic key)</option></select></div>
@@ -1373,6 +1376,7 @@ $('#setBtn').onclick = () => {
       <div class="field"><label for="anQuick">Claude model for quick jobs</label><input class="search" id="anQuick" value="${esc(settings.anQuick)}"></div>
       <div class="field"><label for="costLow">Cost per low-quality picture ($)</label>${num('costLow', settings.costLow, '0.001')}</div>
       <div class="field"><label for="costMed">Cost per medium picture ($)</label>${num('costMed', settings.costMed, '0.001')}</div>
+      <div class="field"><label for="costHigh">Cost per high picture ($)</label>${num('costHigh', settings.costHigh || 0.08, '0.001')}</div>
       <div class="field"><label for="refCost">Extra cost per portrait sent with a picture ($)</label>${num('refCost', settings.refCost, '0.001')}</div>
       <div class="field"><label for="oaIn">OpenAI text: $ per million tokens in / out</label><div class="seg">${num('oaIn', settings.oaIn, '0.01')}${num('oaOut', settings.oaOut, '0.01')}</div></div>
       <div class="field"><label for="anIn">Claude: $ per million tokens in / out</label><div class="seg">${num('anIn', settings.anIn, '0.01')}${num('anOut', settings.anOut, '0.01')}</div></div>
@@ -1391,7 +1395,8 @@ $('#setBtn').onclick = () => {
   $('#portTog').onchange = e => { settings.portraits = e.target.checked; saveSettings(); toast(settings.portraits ? 'Portraits on. New pictures will use them.' : 'Portraits off. Pictures use the written looks.'); }; bind('picMode', 'picMode'); bind('keyLevel', 'keyLevel');
   $('#imgFit').addEventListener('change', e => { settings.imgFit = e.target.value; applySettings(); }); bind('picQ', 'picQuality'); bind('txtSrc', 'textProvider'); bind('oaKey', 'oaKey'); bind('anKey', 'anKey');
   bind('budIn', 'budget', n); bind('oaText', 'oaText'); bind('oaImage', 'oaImage'); bind('anModel', 'anModel'); bind('anQuick', 'anQuick');
-  ['costLow','costMed','refCost','oaIn','oaOut','anIn','anOut'].forEach(k => bind(k, k, n));
+  ['costLow','costMed','costHigh','refCost','oaIn','oaOut','anIn','anOut'].forEach(k => bind(k, k, n));
+  $('#contTog').onchange = e => { settings.continuity = e.target.checked; saveSettings(); };
   $('#budIn').addEventListener('change', () => { $('#spentV').textContent = spentLine(); });
   $('#spReset').onclick = () => { settings.spend = {month: monthNow(), usd: 0}; saveSettings(); $('#spentV').textContent = spentLine(); renderScene(); };
   $('#styleIn').onchange = e => { settings.style = e.target.value.trim() || DEFAULT_STYLE; saveSettings(); $('#stylePick').value = presetFor(settings.style); };
@@ -1536,33 +1541,47 @@ function enableAi(){
   settings.ai = true; aiBlocked = false; saveSettings();
   renderScene(); requestArt(P, true, true); ensureCodex();
 }
+const sceneMeta = new Map();   // key -> {scene, people: [names], place, continues, prevPage}
+async function prevScene(page){
+  for (let k = page - 1; k >= Math.max(1, page - 2); k--){
+    const m = sceneMeta.get('p' + k); if (m) return {page: k, ...m};
+    if (!db) continue;
+    try { const s = await withTimeout(bref().collection('art').doc(String(k)).get()); if (s.exists){ const d = s.data(); if (d.scene){ const m2 = {scene: d.scene, people: d.people || [], place: d.place || ''}; sceneMeta.set('p' + k, m2); return {page: k, ...m2}; } } } catch(e){}
+  }
+  return null;
+}
 async function writeImagePrompt(t, allowNone){
   if (!textReady()) return templatePrompt(t);
   await ensureLooks(t.text, t.page);
   const known = knownFor(t.text, t.page);
-  const r = await callText(`Write a prompt for an AI image generator (such as ChatGPT images, Midjourney or Gemini) that illustrates ${t.kind === 'part' ? 'this passage' : 'the main moment on this page'} of the book "${book.title}".
-- 60 to 120 words, one paragraph, plain text, no labels or quote marks.
-- Pick ONE moment. If the scene changes partway through (a time skip, a new place, a break like "* * *", or a cut to other characters), choose a single scene and show only the people actually present in that moment. Never bring in characters from the other scene.
-- Call every person in the picture by their name, and never name anyone who is not in it, so the illustrator knows exactly who to draw.
-- Describe what to see: the setting, who is there and what they look like, what they are doing, the lighting, the mood and the framing.
-- Describe each character exactly as their look below says. Never change their hair, eye or skin color, age, build or clothing.
+  const prev = t.kind === 'page' ? await prevScene(t.page) : null;
+  const r = await callText(`You direct the illustrations for the book "${book.title}". Describe the picture for ${t.kind === 'part' ? 'this passage' : 'the main moment on this page'}. An illustrator will draw it, using a fixed reference look for every named character.
+- Pick ONE moment. If the scene changes partway through (a time skip, a new place, a break like "* * *", or a cut to other characters), choose a single scene and show only the people actually present in that moment.
+- Refer to every named person in the picture by their exact name. Do NOT describe their hair, eyes, skin, face, age, build or usual clothing at all: the illustrator already has each one's fixed look, and any description of yours could contradict it. Only describe what they are doing, their pose, expression, and anything about them that changes in this moment (wounds, a disguise, mud, armor put on).
+- Unnamed people (guards, a crowd) can be described briefly.
+- Describe the setting, lighting, mood and camera framing in concrete detail.
+- 50 to 110 words for "scene". Plain text. No style words (the style is added separately).
 - Use only what the text shows. Nothing from later in the book, even if you recognize it.
-- End with exactly this style: ${settings.style || DEFAULT_STYLE}. No text or lettering in the image.${allowNone ? '\n- If the text has no scene to picture (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.' : ''}
-${known ? 'Known characters and places:\n' + known + '\n' : ''}${narratorLine() ? narratorLine() + ' When ' + narratorName() + ' is in the scene, call them ' + narratorName() + ' and draw them as their look says.\n' : ''}${t.focus ? 'This page was picked for its key moment (' + t.focus + '). Show that moment.\n' : ''}
+${allowNone ? '- If the text has no scene to picture (title page, copyright, contents, acknowledgments, index), reply with exactly NONE.\n' : ''}${known ? 'Known characters and places:\n' + known + '\n' : ''}${narratorLine() ? narratorLine() + ' When ' + narratorName() + ' is in the scene, name ' + narratorName() + ' in "people".\n' : ''}${t.focus ? 'This page was picked for its key moment (' + t.focus + '). Show that moment.\n' : ''}${prev ? `PREVIOUS PICTURE (page ${prev.page}): ${prev.scene}\nSet "continues" to true only if this picture is the same scene in the same place as the previous picture, a moment later.\n` : ''}
 TEXT:
 """
 ${t.text.slice(0, 5000)}
 """
-Reply with just the prompt.`, {modelTier: 'quick'});
-  const txt = String((r && r.text) || '').trim().replace(/^["“]|["”]$/g, '');
-  if (/^NONE\b/.test(txt)) return 'NONE';
-  return txt || templatePrompt(t);
+Reply with JSON only: {"scene": "...", "people": ["exact names of the named characters in the picture"], "place": "the named place or a short label for the setting", "continues": ${prev ? 'true or false' : 'false'}}`, {maxTokens: 500});
+  const raw = String((r && r.text) || '').trim();
+  if (/^NONE\b/.test(raw)) return 'NONE';
+  let j = null; try { j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch(e){}
+  const scene = String((j && j.scene) || (raw.includes('{') ? '' : raw)).trim().replace(/^["“]|["”]$/g, '');
+  if (!scene) return templatePrompt(t);
+  sceneMeta.set(t.key, {scene, people: j && Array.isArray(j.people) ? j.people.map(String).slice(0, 8) : [], place: j && j.place ? String(j.place).slice(0, 80) : '', continues: !!(j && j.continues && prev), prevPage: prev && prev.page});
+  return scene;
 }
 // Who is in the picture: the people the written prompt names, not everyone on the page.
 // (A page can hold two scenes; only the one being drawn should bring its characters.)
 function castText(t, prompt){
   const p = prompt || promptCache.get(t.key);
-  return p && p !== 'NONE' && textReady() ? p : t.text;
+  const m = sceneMeta.get(t.key);
+  return p && p !== 'NONE' && textReady() ? p + (m && m.people.length ? '\n' + m.people.join(', ') : '') : t.text;
 }
 async function openaiPicture(t, allowNone){
   await ensureLooks(t.text, t.page);
@@ -1571,10 +1590,33 @@ async function openaiPicture(t, allowNone){
   if (p === 'NONE') return 'NONE';
   promptCache.set(t.key, p);
   const cast = castText(t, p);
-  const lk = looksBlock(cast, t.page);
   const refs = await portraitRefs(cast, t.page);
-  const refNote = refs.length ? '\n\nREFERENCE IMAGES: ' + refs.map((x, i) => `image ${i + 1} is ${x.name}${x.type && x.type !== 'character' ? ' (' + x.type + ')' : ''}`).join('; ') + '. Keep each person\'s face, hair, build and clothing, and each place or object, exactly as in its reference image. Only the pose, expression, camera angle and scene change. Each look and reference belongs ONLY to the person it names. Never give anyone else that person’s hair color, streaks, scars, eye color or clothing; everyone else must look clearly different.' : '';
-  return await openaiImage(p.slice(0, 2400) + (lk ? '\n\nCHARACTER LOOKS. Draw each person exactly like this, matching every earlier picture. Each look belongs ONLY to the person it names. Never give anyone else that person’s hair color, streaks, scars, eye color or clothing; everyone else must look clearly different.\n' + lk : '') + refNote, null, refs);
+  // Continuity: the same scene a moment later gets the previous picture as a reference for the setting.
+  const m = sceneMeta.get(t.key);
+  let prevRef = null;
+  if (settings.continuity !== false && m && m.continues && m.prevPage && settings.picSource === 'openai' && !/^dall-e/i.test(settings.oaImage)){
+    let a = artCache.get(m.prevPage);
+    if ((!a || !a.img) && db) try { const s = await withTimeout(bref().collection('art').doc(String(m.prevPage)).get()); if (s.exists && s.data().img) a = {img: s.data().img}; } catch(e){}
+    if (a && a.img) prevRef = {name: 'the previous picture', img: a.img, type: 'previous'};
+  }
+  const all = prevRef ? [...refs, prevRef] : refs;
+  return await openaiImage(buildImagePrompt(p, cast, t.page, refs, prevRef ? all.length : 0), null, all);
+}
+// Characters and their fixed looks come first, then the scene, then the style: image models follow
+// what is stated plainly up front, and the scene no longer describes anyone in its own words.
+function buildImagePrompt(scene, cast, page, refs, prevIdx){
+  const ents = [...charsIn(cast, page), ...keyExtrasIn(cast, page)];
+  const refNo = name => { const i = refs.findIndex(x => x.name === name); return i >= 0 ? i + 1 : 0; };
+  const people = ents.filter(en => en.type === 'character');
+  const extras = ents.filter(en => en.type !== 'character');
+  const line = en => { const n = refNo(en.name), lk = lookLine(en); return `- ${en.name}: ${lk || 'appearance as in earlier pictures'}${n ? ` (reference image ${n} shows exactly this ${en.type === 'character' ? 'person' : en.type})` : ''}`; };
+  const parts = [`Illustration for the novel "${book.title}".`];
+  if (people.length) parts.push(`CHARACTERS IN THIS PICTURE. Each has one fixed appearance that never changes between pictures. Draw each exactly as described: same hair color and style, eye color, skin tone, age, build, scars and clothing.\n${people.map(line).join('\n')}\nThese features belong only to the person named. Anyone else in the scene is a different person who must look clearly different from them.`);
+  if (extras.length) parts.push(`PLACES AND OBJECTS:\n${extras.map(line).join('\n')}`);
+  parts.push(`SCENE: ${String(scene).slice(0, 1800)}`);
+  if (prevIdx) parts.push(`CONTINUITY: reference image ${prevIdx} is the previous picture of this same scene. Keep the same setting, architecture, landscape, lighting, time of day and everyone's appearance; show the new moment described above. Do not copy its exact composition.`);
+  parts.push(`STYLE: ${settings.style || DEFAULT_STYLE}. Keep this one style. No text, letters or captions in the image.`);
+  return parts.join('\n\n');
 }
 const ART_RULES = `Rules:
 - Reply with only a single <svg> element. No markdown fences, no commentary.
@@ -1678,8 +1720,8 @@ Keep everything else the same: the composition, setting, lighting, art style and
         const key = part ? part.id : 'p' + page;
         let scene = promptCache.get(key); if (!scene || scene === 'NONE') scene = await writeImagePrompt({kind: part ? 'part' : 'page', part, key, text, page}, false);
         if (scene === 'NONE') scene = text.slice(0, 1200);
-        const refNote = refs.length ? '\n\nREFERENCE IMAGES: ' + refs.map((x, i) => `image ${i + 1} is ${x.name}${x.type && x.type !== 'character' ? ' (' + x.type + ')' : ''}`).join('; ') + '. Keep each person\'s face, hair, build and clothing, and each place or object, exactly as in its reference image. Each look and reference belongs ONLY to the person it names. Never give anyone else that person’s hair color, streaks, scars, eye color or clothing; everyone else must look clearly different.' : '';
-        out = await openaiImage(String(scene).slice(0, 2200) + `\n\nTHE READER ASKED FOR THESE CHANGES, follow them exactly: ${change}` + lookPart + refNote, null, refs);
+        const cast2 = castText({key, text}, scene), refs2 = await portraitRefs(cast2, page);
+        out = await openaiImage(buildImagePrompt(String(scene) + `\n\nTHE READER ASKED FOR THESE CHANGES, follow them exactly: ${change}`, cast2, page, refs2, 0), null, refs2);
       }
     } else {
       const known = knownFor(text, page);
@@ -2059,7 +2101,8 @@ async function loadArt(job){
       const d = await openaiPicture({kind:'page', page, key:'p' + page, text, label:'page ' + page, focus: mo && mo.w}, true);
       if (d === 'NONE'){ artCache.set(page, {status:'none'}); try { await bref().collection('art').doc(String(page)).set({page, svg:'NONE'}); } catch(e){} return; }
       setArt(page, null, d);
-      try { await bref().collection('art').doc(String(page)).set({page, img: d}); } catch(e){}
+      const sm = sceneMeta.get('p' + page);
+      try { await bref().collection('art').doc(String(page)).set({page, img: d, ...(sm ? {scene: sm.scene, people: sm.people, place: sm.place} : {})}); } catch(e){}
     } catch(e){ aiError(e); if (!aiBlocked && !budgetHit()) artCache.set(page, {status:'error', msg: e && e.message}); }
     return;
   }
@@ -2925,9 +2968,9 @@ const saveMain = debounce(async () => { if (db && book) try { await bref().updat
 async function portraitRefs(text, page){
   if (!settings.portraits || settings.picSource !== 'openai' || /^dall-e/i.test(settings.oaImage)) return [];
   const refs = [];
-  const who = charsIn(text, page).filter(en => !(book.refOff || {})[en.name] && (settings.portraitScope === 'all' ? (book.mainOverride || {})[en.name] !== 'no' : isMain(en))).slice(0, 3);
+  const who = charsIn(text, page).filter(en => !(book.refOff || {})[en.name] && (settings.portraitScope === 'all' ? (book.mainOverride || {})[en.name] !== 'no' : isMain(en))).slice(0, 4);
   const extras = refTypes().filter(x => x !== 'character').length ? entsIn(text, page, refTypes().filter(x => x !== 'character')).filter(en => (book.mainOverride || {})[en.name] === 'yes' || ((book.mainOverride || {})[en.name] !== 'no' && isMain(en))).slice(0, 2) : [];
-  for (const en of [...who, ...extras].filter(en => !(book.refOff || {})[en.name]).slice(0, 5)){
+  for (const en of [...who, ...extras].filter(en => !(book.refOff || {})[en.name]).slice(0, 6)){
     try { const img = await makePortrait(en, page); if (img) refs.push({name: en.name, img, type: en.type}); }
     catch(e){ if (e && /^(budget|bad_key|no_credit)$/.test(e.code)) throw e; }
   }
