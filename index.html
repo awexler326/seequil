@@ -2611,8 +2611,25 @@ $('#memBtn').onclick = () => {
   let extra = '';
   if (!aiReady()) extra = `<p class="muted">Turn on pictures and memory and add an API key in Settings to start building memory.</p>`;
   else if (!ents.length) extra = '<p class="muted">Nothing yet. Memory fills in as you read.</p>';
-  const body = panel('Memory', intro + seriesNote() + extra + (ents.length ? '<input class="search" id="entQ" placeholder="Search names, places, events" aria-label="Search memory"><div id="entL"></div>' : ''), '#memBtn');
+  const body = panel('Memory', intro + seriesNote() + extra + (ents.length ? '<div style="display:flex;gap:8px;align-items:center"><input class="search" id="entQ" placeholder="Search names, places, events" aria-label="Search memory" style="flex:1"><button class="btn small" id="combMode" aria-pressed="false">Combine</button></div><div id="combBar" class="shield" hidden role="status" aria-live="polite"></div><div id="entL"></div>' : ''), '#memBtn');
   if (!ents.length) return;
+  // Combine mode: tap two entries that are the same person, place or thing
+  let comb = false, picked = [];
+  const combBar = () => {
+    const bar = $('#combBar'); bar.hidden = !comb; if (!comb) return;
+    if (picked.length < 2){ bar.innerHTML = `<span>${picked.length ? `<strong>${esc(picked[0].name)}</strong> picked. Now tap the entry that is the same ${picked[0].type === 'character' ? 'person' : picked[0].type}.` : 'Tap the two entries that are the same person, place or thing.'}</span>`; return; }
+    const names = picked.map(x => x.name).sort((a, b) => b.length - a.length);
+    bar.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;width:100%"><span>Combine <strong>${esc(picked[0].name)}</strong> and <strong>${esc(picked[1].name)}</strong>?</span>
+      <label class="muted" style="font-size:14px" for="combName">Name to keep</label><select id="combName">${names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
+      <div class="seg"><button class="btn small primary" id="combGo">Combine</button><button class="btn small" id="combRe">Pick again</button></div></div>`;
+    $('#combRe').onclick = () => { picked = []; combBar(); draw($('#entQ').value.trim().toLowerCase()); };
+    $('#combGo').onclick = () => {
+      const keep = $('#combName').value, gone = picked.find(x => x.name !== keep).name;
+      combineEntities(gone, keep); toast(`Combined “${gone}” into “${keep}”.`);
+      $('#memBtn').click();
+    };
+  };
+  $('#combMode').onclick = () => { comb = !comb; picked = []; $('#combMode').setAttribute('aria-pressed', comb); $('#combMode').textContent = comb ? 'Done' : 'Combine'; combBar(); draw($('#entQ').value.trim().toLowerCase()); };
   const draw = q => {
     const L = $('#entL'); L.innerHTML = '';
     for (const [t, label] of Object.entries(TYPES)){
@@ -2620,10 +2637,11 @@ $('#memBtn').onclick = () => {
       if (!xs.length) continue;
       const sec = document.createElement('div'); sec.style.cssText = 'display:flex;flex-direction:column;gap:6px;margin-bottom:14px';
       sec.innerHTML = `<h3 class="h3">${label}</h3><div class="ent-list"></div>`;
-      xs.forEach(en => { const b = document.createElement('button'); b.className = 'ent-item'; const n = en.facts.filter(f => f.page <= P).length; b.innerHTML = `<span>${esc(en.name)}</span><small>${n} note${n===1?'':'s'}</small>`; b.onclick = () => openCard(en.id); sec.lastChild.appendChild(b); });
+      xs.forEach(en => { const b = document.createElement('button'); b.className = 'ent-item'; const n = en.facts.filter(f => f.page <= P).length; const on = picked.includes(en); b.innerHTML = `<span>${comb ? (on ? '☑ ' : '☐ ') : ''}${esc(en.name)}</span><small>${n} note${n===1?'':'s'}</small>`; if (on) b.style.outline = '2px solid var(--sec)'; if (comb && picked.length === 1 && picked[0].type !== en.type) b.disabled = true; b.onclick = () => comb ? pick(en) : openCard(en.id); sec.lastChild.appendChild(b); });
       L.appendChild(sec);
     }
   };
+  const pick = en => { if (picked.includes(en)) picked = picked.filter(x => x !== en); else if (picked.length < 2) picked.push(en); combBar(); draw($('#entQ').value.trim().toLowerCase()); };
   document.querySelectorAll('[data-finish]').forEach(x => x.onclick = () => finishMemory(x.dataset.finish));
   draw('');
   $('#entQ').oninput = e => draw(e.target.value.trim().toLowerCase());
