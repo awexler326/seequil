@@ -304,7 +304,7 @@ const STYLE_PRESETS = [
 ];
 const presetFor = st => (STYLE_PRESETS.find(x => x[2] === (st || DEFAULT_STYLE)) || [])[0] || 'custom';
 let settings = {ai:false, fs:19, rate:1, voice:'', style: DEFAULT_STYLE, picSource:'openai', picQuality:'low', picMode:'tap', imgFit:'contain', picGen:true, castOn:true, portraits:false, refCost:0.006, portraitScope:'main', mainCount:4, refPlaces:false, refThings:false, mainPlaces:3, mainThings:3, textProvider:'openai', oaKey:'', anKey:'', budget:3, spend:{},
-  oaText:'gpt-6-luna', oaImage:'gpt-image-2.5-flare', anModel:'claude-sonnet-5-5', anQuick:'claude-haiku-5-5', costLow:0.007, costMed:0.014, costHigh:0.08, continuity:true, oaIn:0.1, oaOut:0.5, anIn:3, anOut:15};
+  oaText:'gpt-6-luna', oaImage:'gpt-image-2.5-flare', anModel:'claude-sonnet-5-5', anQuick:'claude-haiku-5-5', costLow:0.007, costMed:0.014, costHigh:0.08, continuity:true, lookAhead:true, oaIn:0.1, oaOut:0.5, anIn:3, anOut:15};
 let book = null, P = 1;
 let aiBlocked = false, backoffUntil = 0;
 
@@ -1343,7 +1343,9 @@ $('#setBtn').onclick = () => {
       <option value="medium"${sel('medium', settings.picQuality)}>Medium (about $${Number(settings.costMed).toFixed(3)} each)</option>
       <option value="high"${sel('high', settings.picQuality)}>High (about $${Number(settings.costHigh || 0.08).toFixed(3)} each)</option></select>
       <label class="switch" style="font-size:15px;margin-top:6px"><input type="checkbox" id="contTog"${settings.continuity !== false ? ' checked' : ''}> Keep scenes consistent from page to page</label>
-      <div class="muted" style="font-size:13px">When a page continues the same scene, the previous picture is sent along so the setting and people match. Adds about $${Number(settings.refCost || 0.006).toFixed(3)} to those pictures.</div></div>
+      <div class="muted" style="font-size:13px">When a page continues the same scene, the previous picture is sent along so the setting and people match. Adds about $${Number(settings.refCost || 0.006).toFixed(3)} to those pictures.</div>
+      <label class="switch" style="font-size:15px;margin-top:6px"><input type="checkbox" id="laTog"${settings.lookAhead !== false ? ' checked' : ''}> Read ahead for character looks</label>
+      <div class="muted" style="font-size:13px">Lets Seequil check later pages for traits that never change, like natural hair and eye color, so characters look right from their first picture. It still draws them as they look at your page, and ignores anything that changes or is revealed later. Memory and summaries never read ahead.</div></div>
     <div class="field"><label for="txtSrc">Memory and prompts use</label><select id="txtSrc">
       <option value="openai"${sel('openai', settings.textProvider)}>OpenAI (cheapest)</option>
       <option value="anthropic"${sel('anthropic', settings.textProvider)}>Claude (Anthropic key)</option></select></div>
@@ -1397,6 +1399,7 @@ $('#setBtn').onclick = () => {
   bind('budIn', 'budget', n); bind('oaText', 'oaText'); bind('oaImage', 'oaImage'); bind('anModel', 'anModel'); bind('anQuick', 'anQuick');
   ['costLow','costMed','costHigh','refCost','oaIn','oaOut','anIn','anOut'].forEach(k => bind(k, k, n));
   $('#contTog').onchange = e => { settings.continuity = e.target.checked; saveSettings(); };
+  $('#laTog').onchange = e => { settings.lookAhead = e.target.checked; saveSettings(); };
   $('#budIn').addEventListener('change', () => { $('#spentV').textContent = spentLine(); });
   $('#spReset').onclick = () => { settings.spend = {month: monthNow(), usd: 0}; saveSettings(); $('#spentV').textContent = spentLine(); renderScene(); };
   $('#styleIn').onchange = e => { settings.style = e.target.value.trim() || DEFAULT_STYLE; saveSettings(); $('#stylePick').value = presetFor(settings.style); };
@@ -2981,6 +2984,17 @@ function lookCandidates(en, page, fromPage){
   }
   const seen = new Set(); return out.filter(x => { const k = x.pg + ':' + x.i; if (seen.has(k)) return false; seen.add(k); return true; });
 }
+// Read ahead (setting on by default): passages about this entity from later pages, used only for
+// traits that never change. The look still describes them as they appear at the reader's page.
+const lookAheadOn = () => settings.lookAhead !== false;
+function futureExcerpts(en, page){
+  if (!lookAheadOn() || page >= book.numPages) return '';
+  const pick = lookCandidates(en, book.numPages, page + 1).filter(x => x.sc >= 2)
+    .sort((a, b) => b.sc - a.sc || a.pg - b.pg).slice(0, 12).sort((a, b) => a.pg - b.pg);
+  let total = 0; const parts = [];
+  for (const x of pick){ const s = `[FUTURE p. ${x.pg}${x.near ? ', right after a paragraph naming ' + en.name : x.self ? ', told by ' + en.name + ' as "I"' : ''}] ${x.t.slice(0, 900)}`; if (total + s.length > 9000) break; parts.push(s); total += s.length; }
+  return parts.join('\n\n');
+}
 function lookExcerpts(en, page){
   const c = lookCandidates(en, page);
   const pick = c.filter(x => en.type !== 'character' || x.sc > 1).sort((a, b) => b.sc - a.sc || a.pg - b.pg).slice(0, 18);
@@ -2996,6 +3010,7 @@ async function buildLook(en, page, force){
   const job = (async () => {
     if (!aiReady()) return null;
     const excerpts = lookExcerpts(en, page);
+    const future = futureExcerpts(en, page);
     const old = book.looks[en.name];
     // looks made the old way may hold wrong guesses, so they aren't carried over
     const prev = force && old && old.text && (old.edited || ((old.v || 1) >= LOOK_V && (old.rh || '') === rulesHash())) ? old.text : '';
@@ -3008,20 +3023,21 @@ Go through the excerpts carefully and find EVERY physical detail about ${en.name
 - Excerpts marked "right after a paragraph naming ${en.name}" often describe them as he, she or they. Use those details only if they clearly refer to ${en.name}, not to someone else in the scene.
 ${en.narrator ? `- ${en.name} narrates this book. In excerpts marked "told by ${en.name} as I", "I", "me" and "my" in the narration mean ${en.name}. Inside quotation marks, "I" is whoever is speaking: another character saying "I have brown hair" is about that character, not ${en.name}. Use only details about ${en.name} themself ("my hair", "I was tall", their reflection), never about people ${en.name} describes.\n` : ''}- Copy stated details exactly. "Red hair with a white streak" means red hair with a white streak, never brown hair. "Tall" or "towered over" means tall.
 ${rulesText() && en.type === 'character' ? `- The WORLD RULES below say how groups look. Work out from the excerpts which group ${en.name} belongs to (called "a Gold", wears that group's mark, described with its traits, or said to be one of them) and give ${en.name} that group's traits unless the excerpts say otherwise for ${en.name}. Put the group at the start of the look ("A Gold: ..."). If you can't tell the group yet, choose the most likely one from the context and put "group" in "guessed". Never give hair or eye colors that break the rules for ${en.name}'s group.\n` : ''}- Only for things the excerpts never mention, pick one plain detail that fits the setting, and list it in "guessed". Never guess something the text states, and never contradict the text.${prev ? `\n- PREVIOUS LOOK below was written earlier. The excerpts always win over it. Keep its other details.` : ''}
-- Use only these excerpts and notes, never outside knowledge of the book.
+${future ? `- Excerpts marked FUTURE come from pages the reader has NOT reached yet. Use them ONLY to fill in lasting physical traits that were already true on page ${page} and are never shown changing: natural hair color, eye color, skin tone, height, build, face shape, a group's inborn traits. IGNORE everything in them that changes or is revealed later: transformations, new scars or injuries, aging, new clothes, armor, ranks or insignia, a disguise coming off, a secret identity, or a group the reader doesn't yet know they belong to. Describe ${en.name} exactly as they would appear to someone looking at them on page ${page}. The look must never hint at anything that happens later. List any detail you took from FUTURE excerpts in "ahead".\n` : ''}- Use only these excerpts and notes, never outside knowledge of the book.
 
 ${rulesBlock()}${note ? 'NOTE: ' + note + '\n' : ''}${prev ? 'PREVIOUS LOOK: ' + prev + '\n' : ''}
 EXCERPTS:
-${excerpts || '(no descriptions yet)'}
+${excerpts || '(no descriptions yet)'}${future ? '\n\nFUTURE EXCERPTS (not read yet; lasting traits only, see the rules above):\n' + future : ''}
 
 Reply with JSON only:
-{"stated": ["each physical detail the excerpts give, with its page, e.g. \\"red hair with a white streak (p. 12)\\""], "guessed": ["the kinds of detail you had to choose, e.g. \\"eye color\\""], "look": "the description: 35 to 70 words, one line, most distinctive traits first, no name at the start, no story events"}`, {modelTier: 'default'});
+{"stated": ["each physical detail the excerpts give, with its page, e.g. \\"red hair with a white streak (p. 12)\\""], "ahead": ["details taken from FUTURE excerpts, e.g. \\"eye color\\""], "guessed": ["the kinds of detail you had to choose, e.g. \\"eye color\\""], "look": "the description: 35 to 70 words, one line, most distinctive traits first, no name at the start, no story events"}`, {modelTier: 'default'});
     const raw = String((r && r.text) || '');
     let j = null; try { j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)); } catch(e){}
     const text = String((j && j.look) || (raw.includes('{') ? '' : raw)).trim().replace(/^["“]|["”]$/g, '');
     if (!text) return null;
     const guessed = j && Array.isArray(j.guessed) ? j.guessed.map(String).slice(0, 12) : [];
-    book.looks[en.name] = {text, page, at: Date.now(), v: LOOK_V, guessed, rh: rulesHash(), ...(en.narrator ? {narr: true} : {})};
+    const ahead = j && Array.isArray(j.ahead) ? j.ahead.map(String).filter(Boolean).slice(0, 12) : [];
+    book.looks[en.name] = {text, page, at: Date.now(), v: LOOK_V, guessed, rh: rulesHash(), la: lookAheadOn(), ...(ahead.length ? {ahead} : {}), ...(en.narrator ? {narr: true} : {})};
     saveLooks();
     // a portrait drawn from an older, different look would keep the wrong appearance, so redraw it next time
     if (old && old.text && old.text !== text && book.portraits && book.portraits[en.name]) await removePortrait(en.name);
@@ -3037,7 +3053,8 @@ function lookStale(en, page){
   if (!lk || lk.edited) return false;
   if ((lk.v || 1) < LOOK_V && !lk.from) return true;
   if (en.narrator && !lk.narr) return true;   // written before Seequil knew this character was the narrator
-  if (rulesText() && en.type === 'character' && (lk.rh || '') !== rulesHash()) return true;   // the picture rules changed since this look was written
+  if (rulesText() && en.type === 'character' && (lk.rh || '') !== rulesHash()) return true;
+  if (lookAheadOn() && !lk.la && !lk.from && en.type === 'character') return true;   // written before Seequil read ahead for lasting traits   // the picture rules changed since this look was written
   if (!(lk.guessed || []).length || page - (lk.page || 0) < 3) return false;
   return lookCandidates(en, page, (lk.page || 0) + 1).some(x => x.sc >= 2);
 }
@@ -3127,7 +3144,7 @@ function openCard(id){
     <div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">So far</h3><div class="facts">${facts.map(f => f.book ? `<div class="fact"><span class="fbk">${esc(f.book)}</span><span>${esc(f.text)}</span></div>` : `<div class="fact"><button data-pg="${f.page}" aria-label="Go to page ${f.page}">p. ${f.page}</button><span>${esc(f.text)}</span></div>`).join('') || '<span class="muted">No notes yet.</span>'}</div></div>
     ${settings.castOn && en.type === 'character' && 'speechSynthesis' in window ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Voice</h3><div class="seg" style="flex-wrap:wrap"><select id="cvSel" aria-label="Voice for ${esc(en.name)}" style="height:44px;border:1px solid var(--line);border-radius:10px;padding:0 8px;max-width:100%">${englishVoices().map(v => `<option value="${esc(v.voiceURI)}">${esc(v.name.replace(/^Microsoft /, '').replace(/ - .*$/, ''))}</option>`).join('')}</select><select id="cvPitch" aria-label="Pitch" style="height:44px;border:1px solid var(--line);border-radius:10px;padding:0 8px"><option value="0.8">Lower</option><option value="1">Normal</option><option value="1.2">Higher</option></select><button class="btn small" id="cvPlay">${svgI('speak').replace('<svg', '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"')}Hear it</button></div></div>` : ''}
     ${KIND[en.type] && (refAllowed(en) || book.portraits[en.name]) ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">${KIND[en.type].ref}</h3>${book.portraits[en.name] ? `<img src="${book.portraits[en.name]}" alt="${KIND[en.type].ref} of ${esc(en.name)}" style="width:160px;border-radius:12px;border:1px solid var(--line)">` : `<div class="muted" style="font-size:14px">No ${KIND[en.type].ref.toLowerCase()} yet. One is drawn the first time ${esc(en.name)} appears in a ChatGPT picture.</div>`}<div class="seg" style="flex-wrap:wrap">${settings.oaKey ? `<button class="btn small" id="porDraw">${book.portraits[en.name] ? 'Redraw' : 'Draw it now'}</button>` : ''}<button class="btn small" id="porUp">Upload my own</button>${book.portraits[en.name] ? '<button class="btn small" id="porDel">Remove</button>' : ''}</div>${book.portraits[en.name] ? `<label class="switch" style="font-size:15px"><input type="checkbox" id="porUse"${(book.refOff || {})[en.name] ? '' : ' checked'}${refAllowed(en) ? '' : ' disabled'}> Use in pictures</label><div class="muted" style="font-size:13px;margin-top:-4px">${refAllowed(en) ? `Turning this off keeps the picture saved here. Pictures use the written look instead.` : `${KIND[en.type].ref}s are off in Settings, so pictures use the written look. This one stays saved.`}</div>` : ''}<div class="seg" style="align-items:center;flex-wrap:wrap"><label for="porWho" style="font-size:14px">Use it for ${esc(en.name)}:</label><select id="porWho" style="height:40px;border:1px solid var(--line);border-radius:10px;padding:0 8px"><option value="">Automatic (${isMain(en) && !(book.mainOverride || {})[en.name] ? KIND[en.type].key + ', yes' : ((book.mainOverride || {})[en.name] ? KIND[en.type].key : 'not a ' + KIND[en.type].key + ' yet')})</option><option value="yes"${(book.mainOverride || {})[en.name] === 'yes' ? ' selected' : ''}>Always</option><option value="no"${(book.mainOverride || {})[en.name] === 'no' ? ' selected' : ''}>Never</option></select></div><div class="muted" style="font-size:13px">${(book.refOff || {})[en.name] || !refAllowed(en) ? `Not used in pictures right now.` : (en.type === 'character' && settings.portraitScope === 'all') || isMain(en) ? `Pictures with ${esc(en.name)} are guided by this.` : `${esc(en.name)} isn’t a ${KIND[en.type].key}, so pictures use the written look below.`}</div></div>` : ''}
-    ${KIND[en.type] ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Look in pictures</h3><textarea id="lookTx" class="search" style="height:auto;min-height:96px;padding:10px 12px;line-height:1.45;resize:vertical" aria-label="How ${esc(en.name)} looks in pictures" placeholder="Made from the book the first time ${esc(en.name)} is drawn.">${esc(lookLine(en))}</textarea><div class="seg" style="flex-wrap:wrap"><button class="btn small" id="lookSave">Save look</button>${aiReady() ? `<button class="btn small" id="lookRe">${lookLine(en) ? 'Re-read from book' : 'Create now'}</button>` : ''}</div><div class="muted" style="font-size:13px">${en.type === 'character' ? `Every picture uses this, so ${esc(en.name)} always looks the same. Edit it if the story changes their look, or to fix anything.` : `Pictures use this when ${esc(en.name)} is a ${KIND[en.type].key}${refAllowed(en) ? '' : ' (turn on Key ' + (en.type === 'place' ? 'places' : 'items') + ' under Character portraits in Settings)'}, so it looks the same every time.`}</div></div>` : ''}
+    ${KIND[en.type] ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Look in pictures</h3><textarea id="lookTx" class="search" style="height:auto;min-height:96px;padding:10px 12px;line-height:1.45;resize:vertical" aria-label="How ${esc(en.name)} looks in pictures" placeholder="Made from the book the first time ${esc(en.name)} is drawn."${(book.looks[en.name] || {}).ahead ? ' hidden' : ''}>${esc(lookLine(en))}</textarea>${(book.looks[en.name] || {}).ahead ? `<div class="shield" id="lookHid">${svgI('lock')}<span>This look uses a few lasting details from pages you haven’t read (like eye or hair color), so it’s hidden to be safe. Pictures still use it. <button class="btn small" id="lookShow">Show it anyway</button></span></div>` : ''}<div class="seg" style="flex-wrap:wrap"><button class="btn small" id="lookSave">Save look</button>${aiReady() ? `<button class="btn small" id="lookRe">${lookLine(en) ? 'Re-read from book' : 'Create now'}</button>` : ''}</div><div class="muted" style="font-size:13px">${en.type === 'character' ? `Every picture uses this, so ${esc(en.name)} always looks the same. Edit it if the story changes their look, or to fix anything.` : `Pictures use this when ${esc(en.name)} is a ${KIND[en.type].key}${refAllowed(en) ? '' : ' (turn on Key ' + (en.type === 'place' ? 'places' : 'items') + ' under Character portraits in Settings)'}, so it looks the same every time.`}</div></div>` : ''}
     <p class="muted" style="font-size:13px;margin:0">More unlocks as you keep reading.</p>`);
   if ($('#cvSel')){
     const cur = voiceFor(en.name); const sel = $('#cvSel'), pit = $('#cvPitch');
@@ -3179,6 +3196,7 @@ function openCard(id){
     $('#porWho').onchange = e => { if (e.target.value) book.mainOverride[en.name] = e.target.value; else delete book.mainOverride[en.name]; saveMain(); reopen(); };
   }
   if ($('#lookSave')){
+    const ls = $('#lookShow'); if (ls) ls.onclick = () => { $('#lookHid').remove(); $('#lookTx').hidden = false; };
     $('#lookSave').onclick = () => { const v = $('#lookTx').value.trim(); if (v){ book.looks[en.name] = {text: v, page: P, edited: true, at: Date.now()}; } else delete book.looks[en.name]; saveLooks(); promptCache.clear(); toast('Look saved. New pictures will use it.'); };
     const re = $('#lookRe'); if (re) re.onclick = async () => { re.disabled = true; re.textContent = 'Reading…'; const lk = await buildLook(en, P, !!lookLine(en)); if ($('#lookTx')){ $('#lookTx').value = lk ? lk.text : $('#lookTx').value; re.disabled = false; re.textContent = 'Re-read from book'; } promptCache.clear(); };
   }
