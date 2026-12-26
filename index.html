@@ -1037,7 +1037,7 @@ async function openBook(id, atPage){
     const m = meta.data();
     const pages = [];
     pg.docs.map(d => d.data()).sort((a,b)=>a.g-b.g).forEach(g => (g.pages||[]).forEach(p => pages.push(p.paras || [])));
-    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, narrator: m.narrator || null, summaries: m.summaries || {}, pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
+    book = {id, title: m.title, toc: Array.isArray(m.toc) ? m.toc : null, numPages: m.numPages, page: m.page || 1, voices: m.voices || {}, genders: m.genders || {}, looks: m.looks || {}, mainOverride: m.mainOverride || {}, refOff: m.refOff || {}, moments: m.moments || {}, narrator: m.narrator || null, summaries: m.summaries || {}, merges: m.merges || {}, splits: m.splits || [], pages, codex: new Map(), entities: [], hl: hl.docs.map(d => d.data()), parts: pt.docs.map(d => ({...d.data()}))};
     cx.docs.forEach(d => { const c = d.data(); book.codex.set(c.idx, c); });
     await loadPortraits();
     Object.assign(book, {priorLooks: {}, priorPortraits: {}, priorVoices: {}, priorGenders: {}, priorMain: {}});
@@ -2180,7 +2180,8 @@ function ambiguousAliases(items){
 const mergeKeys = (name, aliases, ambig) => [String(name), ...[...(aliases || [])].filter(a => goodAlias(a) && !ambig.has(String(a).toLowerCase()))].map(k => String(k).toLowerCase());
 function namesOf(en){
   const amb = (book && book.ambig) || new Set();
-  return [en.name, ...[...en.aliases].filter(a => goodAlias(a) && !amb.has(a.toLowerCase()))].filter(n => n && n.length >= 3);
+  const trusted = [...(en.trusted || [])].flatMap(n => /^The\s/.test(n) ? [n, 'the' + n.slice(3)] : [n]);
+  return [en.name, ...[...en.aliases].filter(a => goodAlias(a) && !amb.has(a.toLowerCase())), ...trusted].filter(n => n && n.length >= 3);
 }
 const nameRes = new Map();
 function mentions(text, n){
@@ -2204,6 +2205,64 @@ function midSentence(text, n){
   return re.test(text);
 }
 const mentioned = (text, en) => (en.narrator && narratorSays(text)) || namesOf(en).some(n => n !== en.name && everydayWord(n) ? midSentence(text, n) : mentions(text, n));
+
+/* ---------- combining two memory entries that are the same person, place or thing ---------- */
+const saveMerges = debounce(async () => { if (db && book) try { await bref().update({merges: book.merges || {}, splits: book.splits || []}); } catch(e){} }, 300);
+const pairKey = (a, b) => [a.toLowerCase(), b.toLowerCase()].sort().join('|');
+const nameWords = n => wordsOf(n).filter(w => w.length >= 2);
+// "Kael" and "Kael Dorran" are one person, unless "Kael" could also be someone else ("Kael Brand").
+function autoMerges(list){
+  const out = [];
+  const veto = new Set(book.splits || []);
+  for (const a of list){
+    const A = nameWords(a.name); if (!A.length) continue;
+    const bigger = list.filter(b => b !== a && b.type === a.type && b.name.length > a.name.length && A.every(w => nameWords(b.name).includes(w)));
+    if (bigger.length !== 1) continue;   // none, or more than one person it could be
+    const b = bigger[0];
+    if (veto.has(pairKey(a.name, b.name))) continue;
+    out.push([a.name, b.name]);
+  }
+  return out;
+}
+function combineInto(from, into){
+  if (from === into) return;
+  into.aliases.add(from.name); from.aliases.forEach(a => a !== into.name && into.aliases.add(a));
+  into.facts = [...into.facts, ...from.facts].sort((x, y) => x.page - y.page);
+  into.firstPage = Math.min(into.firstPage, from.firstPage);
+  if (from.description && (!into.description || from.descPage < into.descPage)){ into.description = from.description; into.descPage = from.descPage; }
+  into.narrator = into.narrator || from.narrator;
+  if (from.mergeHow === 'you'){ into.trusted = new Set([...(into.trusted || []), from.name, ...(from.trusted || [])]); }   // names you combined always count, even "the Reaper"
+  into.merged = [...(into.merged || []), {name: from.name, how: from.mergeHow}, ...(from.merged || [])];
+  // keep pictures consistent: use the other entry's look or portrait if this one has none
+  if (!book.looks[into.name] && book.looks[from.name]) book.looks[into.name] = book.looks[from.name];
+  if (book.portraits && !book.portraits[into.name] && book.portraits[from.name]) book.portraits[into.name] = book.portraits[from.name];
+}
+function applyMerges(list){
+  const find = n => list.find(e => e.name.toLowerCase() === String(n).toLowerCase() || [...e.aliases].some(a => a.toLowerCase() === String(n).toLowerCase()));
+  const manual = Object.entries(book.merges || {});
+  for (const [fromN, intoN] of manual){
+    const f = list.find(e => e.name.toLowerCase() === fromN), t = find(intoN);
+    if (f && t && f !== t){ f.mergeHow = 'you'; combineInto(f, t); list.splice(list.indexOf(f), 1); }
+  }
+  for (const [fromN, intoN] of autoMerges(list)){
+    const f = list.find(e => e.name === fromN), t = list.find(e => e.name === intoN);
+    if (f && t && f !== t){ f.mergeHow = 'auto'; combineInto(f, t); list.splice(list.indexOf(f), 1); }
+  }
+  return list;
+}
+function combineEntities(fromName, intoName){
+  book.merges = book.merges || {};
+  book.merges[fromName.toLowerCase()] = intoName;
+  book.splits = (book.splits || []).filter(k => k !== pairKey(fromName, intoName));
+  // nothing should point at the entry that is going away
+  Object.keys(book.merges).forEach(k => { if (book.merges[k].toLowerCase() === fromName.toLowerCase()) book.merges[k] = intoName; });
+  saveMerges(); rebuildEntities();
+}
+function separateEntity(into, name, how){
+  if (how === 'you') delete book.merges[name.toLowerCase()];
+  else { book.splits = [...new Set([...(book.splits || []), pairKey(name, into)])]; }
+  saveMerges(); rebuildEntities();
+}
 
 /* ---------- "Who or what": a short summary of what the reader knows so far ---------- */
 const whoBusy = new Map();
@@ -2468,7 +2527,7 @@ function rebuildEntities(){
     }
   }
   list.forEach(en => en.facts.sort((a,b) => a.page - b.page));
-  book.entities = addNarrator(mergePrior(list.filter(en => en.firstPage !== Infinity)));
+  book.entities = applyMerges(addNarrator(mergePrior(list.filter(en => en.firstPage !== Infinity))));
 }
 function setMemLbl(t){ $('#memLbl').textContent = t || ''; }
 const MEM_PAR = 4; // batches worked on at the same time when catching up
@@ -2988,6 +3047,7 @@ function openCard(id){
   const body = panel(en.name, `
     <div class="muted" style="margin-top:-8px;font-size:14px">${label} · first appears on page ${en.firstPage}${aliases.length ? ' · also called ' + esc(aliases.join(', ')) : ''}</div>
     <div class="shield">${svgI('lock')}<span><strong>Spoiler shield on.</strong> Only what you’ve read, through page ${P}.</span></div>
+    ${(en.merged || []).length ? `<div class="muted" style="font-size:14px">Combined with ${en.merged.map(m => `<b>${esc(m.name)}</b> <button class="btn small" data-split="${esc(m.name)}" data-how="${m.how || 'auto'}">Separate</button>`).join(' ')}</div>` : ''}
     ${en.type === 'character' ? `<label class="switch" style="font-size:15px"><input type="checkbox" id="narTog"${en.narrator ? ' checked' : ''}> ${esc(en.name)} is the narrator (the “I” of this book)</label>` : ''}
     ${whoNow(en, facts) || (en.description && en.descPage <= P) ? `<div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">Who or what</h3><p class="desc" id="whoT">${esc(whoNow(en, facts) || en.description)}</p>${!whoNow(en, facts) && facts.length >= 2 && aiReady() ? '<div class="muted" id="whoBusy" style="font-size:13px">Updating with what you’ve read…</div>' : ''}</div>` : ''}
     <div style="display:flex;flex-direction:column;gap:8px"><h3 class="h3">So far</h3><div class="facts">${facts.map(f => f.book ? `<div class="fact"><span class="fbk">${esc(f.book)}</span><span>${esc(f.text)}</span></div>` : `<div class="fact"><button data-pg="${f.page}" aria-label="Go to page ${f.page}">p. ${f.page}</button><span>${esc(f.text)}</span></div>`).join('') || '<span class="muted">No notes yet.</span>'}</div></div>
@@ -3004,6 +3064,32 @@ function openCard(id){
     $('#cvPlay').onclick = () => { stopTts(); const u = new SpeechSynthesisUtterance(`Hello. I'm ${en.name}.`); const v = speechSynthesis.getVoices().find(x => x.voiceURI === sel.value); if (v) u.voice = v; u.pitch = Number(pit.value); u.rate = settings.rate; speechSynthesis.speak(u); };
   }
   body.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => { closeOverlay(); goPage(+b.dataset.pg); });
+  // "Same as another?" — combine two entries that are one person, place or thing
+  const others = visibleEntities().filter(x => x !== en && x.type === en.type && x.firstPage <= P).sort((a, b) => a.name.localeCompare(b.name));
+  if (others.length){
+    const box = document.createElement('div'); box.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+    box.innerHTML = `<h3 class="h3">Same as someone else?</h3><div class="muted" style="font-size:14px">If Seequil made two entries for one ${en.type === 'character' ? 'person' : en.type}, combine them. Their notes, nicknames, look and portrait come together, and you can separate them again later.</div>
+      <select id="mergeWith" aria-label="Combine with"><option value="">Combine with…</option>${others.map(o => `<option value="${esc(o.name)}">${esc(o.name)}</option>`).join('')}</select>
+      <div id="mergeKeep" hidden><label for="mergeName" class="muted" style="font-size:14px">Name to keep</label><select id="mergeName"></select><button class="btn small" id="mergeGo" style="align-self:flex-start;margin-top:6px">Combine</button></div>`;
+    body.appendChild(box);
+    $('#mergeWith').onchange = e => {
+      const o = e.target.value; $('#mergeKeep').hidden = !o; if (!o) return;
+      const names = [en.name, o].sort((a, b) => b.length - a.length);
+      $('#mergeName').innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    };
+    $('#mergeGo').onclick = () => {
+      const o = $('#mergeWith').value, keep = $('#mergeName').value; if (!o || !keep) return;
+      const gone = keep === en.name ? o : en.name;
+      combineEntities(gone, keep);
+      toast(`Combined “${gone}” into “${keep}”.`);
+      const t = book.entities.find(x => x.name === keep); if (t) openCard(t.id); else closeOverlay();
+    };
+  }
+  body.querySelectorAll('[data-split]').forEach(b => b.onclick = () => {
+    separateEntity(en.name, b.dataset.split, b.dataset.how);
+    toast(`Separated “${b.dataset.split}” from “${en.name}”.`);
+    const t = book.entities.find(x => x.name === en.name); if (t) openCard(t.id); else closeOverlay();
+  });
     const nt = $('#narTog'); if (nt) nt.onchange = e => {
       book.narrator = e.target.checked ? {pov: 'first', name: en.name, aliases: [], page: en.firstPage, manual: true} : {pov: 'third', name: '', aliases: [], page: P, manual: true};
       saveNarrator(); rebuildEntities();
